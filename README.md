@@ -92,6 +92,17 @@ data/search/<ts>__<slug>/
 | `AGENT_MAX_BUDGET_USD` | `20` | expand agent 成本上限（美元），超过自动停 |
 | `BLACKLIST_DOMAINS` | youtube 等 13 个 | 抓取过滤的域名（社交/视频/电商） |
 
+## 测试
+
+`vitest`（单元测试，无外部网络/API 依赖）：
+
+```bash
+npm test          # 跑全部（= vitest run）
+npx vitest        # watch 模式
+```
+
+覆盖：`normalize`（URL/实体归一）、`serper`（结果解析）、`agent-expand`、`extract`（title/外链/正文提取）、`sqlite-store`（内存库测 `statusOf`/`hasFreshPage`/`upsertPage`/`pageStats`）。
+
 ## 架构（src/）
 
 - `config.ts`（`.env` 凭证 + `config` 常量）/ `llm.ts`（DeepSeek 双模型 + p-limit 并发 + JSON 修复 + token 计数）/ `normalize.ts`（URL/实体归一 + 端点校验）/ `models.ts`
