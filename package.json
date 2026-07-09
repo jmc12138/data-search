@@ -5,7 +5,7 @@
   "type": "module",
   "description": "无线电/声波 业务与设备发现系统 (Serper + DeepSeek, 器网链云)",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "probe": "tsx src/probe.ts",
