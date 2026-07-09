@@ -32,7 +32,8 @@ export const config = {
   REQUEST_TIMEOUT: 8, // fetch 整体超时（秒）；连不上的页快速失败
   HTTP_RETRIES: 1, // fetch 失败重试次数（连接超时/5xx）；0=不重试
   RENDER_WAIT_MS: 3000, // Playwright 渲染后额外等待（ms），给 JS 动态列表加载
-  RENDER_TIMEOUT_MS: 3000, // Playwright goto 超时（ms）
+  RENDER_TIMEOUT_MS: 15000, // Playwright goto 导航超时（ms）；JS 重的站/无代理需要更久
+  RENDER_NETWORKIDLE_MS: 8000, // 等网络静默上限（ms），独立于 goto 超时
   PAGE_TTL_HOURS: 168, // 去重 TTL：已抓页(ok)在此时间内跳过（断点续跑/去重用）
 
   // ---- LLM ----

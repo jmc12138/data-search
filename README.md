@@ -9,10 +9,10 @@ TypeScript / Node ESM。两个命令，职责分明：
 ## 配置
 
 1. `cp .env.example .env` 填凭证：`DEEPSEEK_API_KEY`、`SERPER_API_KEY`（+ `HTTPS_PROXY` 如需代理）
-2. `npm install`
+2. `npm install`（仓库带 `.npmrc` 已开 `legacy-peer-deps`，无需再手动加 flag；claude-agent-sdk 的 peer 要 zod@^4 而本项目用 zod@^3，故必须 legacy）
 3. 装 Playwright 浏览器（`search` 渲染用）：`npx playwright install chromium`
    **国内** `cdn.playwright.dev` 不通，走镜像：`PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright npx playwright install chromium`
-4. （expand 用）装 Claude Code agent：全局 `npm install -g @anthropic-ai/claude-code` + 项目 `npm install @anthropic-ai/claude-agent-sdk --legacy-peer-deps`。复用 `.env` 的 `DEEPSEEK_API_KEY`，走 DeepSeek `/anthropic` 端点，无需额外配置
+4. （expand 用）装 Claude Code agent：全局 `npm install -g @anthropic-ai/claude-code`（`@anthropic-ai/claude-agent-sdk` 已在 package.json，第 2 步已装）。复用 `.env` 的 `DEEPSEEK_API_KEY`，走 DeepSeek `/anthropic` 端点，无需额外配置
 5. `npm run probe` — 验证 DeepSeek 双模型 / Serper / 代理
 
 ## 常用命令
