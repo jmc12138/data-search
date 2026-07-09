@@ -1,0 +1,14 @@
+node_modules/
+dist/
+data/
+output/
+.env
+*.log
+.DS_Store
+
+# 测试/产物文件(含真实 prompt 数据，勿提交)
+prompt.txt
+prompt.expanded.txt
+test-kw.txt
+*.expanded.txt
+*.keywords.txt

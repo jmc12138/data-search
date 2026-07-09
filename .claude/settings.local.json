@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -s -L -H \"Accept: application/json\" \"https://pub.orcid.org/v3.0/0000-0003-3860-1939/works\" -o /tmp/orcid_works.json)",
+      "Read(//tmp/**)",
+      "WebFetch(domain:api-docs.deepseek.com)",
+      "Bash(node -e \"fetch\\('https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/claude_code',{redirect:'follow'}\\).then\\(r=>r.text\\(\\)\\).then\\(t=>{console.log\\('LEN='+t.length\\); console.log\\(t.slice\\(0,6000\\)\\)}\\).catch\\(e=>console.error\\('ERR',e.message\\)\\)\")"
+    ]
+  }
+}

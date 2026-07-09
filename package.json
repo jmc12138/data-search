@@ -1,0 +1,44 @@
+{
+  "name": "data-search",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "无线电/声波 业务与设备发现系统 (Serper + DeepSeek, 器网链云)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "probe": "tsx src/probe.ts",
+    "dev": "tsx src/cli.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.204",
+    "@mozilla/readability": "^0.6.0",
+    "better-sqlite3": "^12.11.1",
+    "cheerio": "^1.2.0",
+    "cli-table3": "^0.6.5",
+    "commander": "^15.0.0",
+    "dotenv": "^16.4.5",
+    "jsonrepair": "^3.15.0",
+    "linkedom": "^0.18.12",
+    "openai": "^4.67.0",
+    "p-limit": "^7.3.0",
+    "p-retry": "^8.0.0",
+    "picocolors": "^1.1.1",
+    "playwright": "^1.61.1",
+    "robots-parser": "^3.0.1",
+    "undici": "^6.19.8",
+    "unpdf": "^1.6.2",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

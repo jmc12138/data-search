@@ -1,0 +1,118 @@
+/**
+ * Phase 0 连通性探针：验证三件外部依赖是否可用。
+ *   ① DeepSeek v4-flash / v4-pro 真实可调（确认 model id）
+ *   ② Serper key 有效
+ *   ③ HTTPS_PROXY（若设置）能通
+ *
+ * 用法: npm run probe
+ */
+import { flash, pro, initProxy, MODEL_FLASH, MODEL_PRO } from './llm.js';
+import { settings } from './config.js';
+
+type Result = { name: string; ok: boolean; detail: string };
+
+async function check(name: string, fn: () => Promise<string>): Promise<Result> {
+  try {
+    const detail = await fn();
+    console.log(`✅ ${name}: ${detail}`);
+    return { name, ok: true, detail };
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
+    // 截断过长的错误（如完整 stack）
+    const short = detail.split('\n')[0].slice(0, 300);
+    console.log(`❌ ${name}: ${short}`);
+    return { name, ok: false, detail: short };
+  }
+}
+
+async function main(): Promise<void> {
+  initProxy();
+  console.log('--- Phase 0 连通性探针 ---');
+  console.log(`代理: HTTPS_PROXY=${settings.HTTPS_PROXY || '(空, 直连)'}`);
+  console.log(`NO_PROXY=${settings.NO_PROXY}`);
+  console.log(`模型: flash=${MODEL_FLASH}  pro=${MODEL_PRO}\n`);
+
+  const results: Result[] = [];
+
+  // ① DeepSeek
+  if (!settings.DEEPSEEK_API_KEY) {
+    console.log('⚠️  DEEPSEEK_API_KEY 未设置（请在 .env 填入），跳过 DeepSeek 验证\n');
+  } else {
+    results.push(
+      await check(`DeepSeek flash (${MODEL_FLASH})`, async () => {
+        const client = flash();
+        const r = await client.chat.completions.create({
+          model: MODEL_FLASH,
+          messages: [{ role: 'user', content: '回复两个字符: OK' }],
+          max_tokens: 64,
+        });
+        const msg = r.choices[0]?.message as
+          | { content?: string | null; reasoning_content?: string | null }
+          | undefined;
+        const txt = msg?.content ?? '';
+        const rc = msg?.reasoning_content ? String(msg.reasoning_content).slice(0, 40) : '';
+        return `content=${JSON.stringify(txt)} reasoning=${rc ? JSON.stringify(rc) : '(无)'} in=${r.usage?.prompt_tokens} out=${r.usage?.completion_tokens}`;
+      }),
+    );
+    results.push(
+      await check(`DeepSeek pro (${MODEL_PRO})`, async () => {
+        const client = pro();
+        const r = await client.chat.completions.create({
+          model: MODEL_PRO,
+          messages: [{ role: 'user', content: '回复两个字符: OK' }],
+          max_tokens: 64,
+        });
+        const msg = r.choices[0]?.message as
+          | { content?: string | null; reasoning_content?: string | null }
+          | undefined;
+        const txt = msg?.content ?? '';
+        const rc = msg?.reasoning_content ? String(msg.reasoning_content).slice(0, 40) : '';
+        return `content=${JSON.stringify(txt)} reasoning=${rc ? JSON.stringify(rc) : '(无)'} in=${r.usage?.prompt_tokens} out=${r.usage?.completion_tokens}`;
+      }),
+    );
+  }
+
+  // ② Serper
+  if (!settings.SERPER_API_KEY) {
+    console.log('⚠️  SERPER_API_KEY 未设置，跳过 Serper 验证\n');
+  } else {
+    results.push(
+      await check('Serper (google.serper.dev)', async () => {
+        const res = await fetch('https://google.serper.dev/search', {
+          method: 'POST',
+          headers: {
+            'X-API-KEY': settings.SERPER_API_KEY,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ q: 'kiwisdr receiver', num: 3 }),
+        });
+        if (!res.ok) {
+          const body = await res.text();
+          throw new Error(`HTTP ${res.status} ${body.slice(0, 160)}`);
+        }
+        const j = (await res.json()) as { organic?: Array<{ link?: string; title?: string }> };
+        const n = j.organic?.length ?? 0;
+        const first = j.organic?.[0]?.link ?? '(无)';
+        return `${n} hits, first=${first}`;
+      }),
+    );
+  }
+
+  console.log('\n--- 结论 ---');
+  if (results.length === 0) {
+    console.log('⚪ 没有可验证项（请先在 .env 配置 DEEPSEEK_API_KEY 与 SERPER_API_KEY）');
+    return;
+  }
+  const passed = results.filter((r) => r.ok).length;
+  if (passed === results.length) {
+    console.log(`🟢 全部通过 (${passed}/${results.length}) — 可进入下一步`);
+  } else {
+    console.log(`🟡 ${passed}/${results.length} 通过 — 未通过项见上方 ❌`);
+    console.log('排查提示: DeepSeek model id 错→改 .env 的 *_MODEL_*；Serper/境外站不通→设 HTTPS_PROXY');
+  }
+}
+
+main().catch((e) => {
+  console.error('探针异常:', e);
+  process.exit(1);
+});
