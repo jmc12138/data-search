@@ -89,6 +89,14 @@ export class SqliteStore implements Store {
     return urlHash(normalizedUrl);
   }
 
+  /** 按 url_hash 取页面状态（不存在返回 undefined）。 */
+  statusOf(hash: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT status FROM pages WHERE url_hash = ?')
+      .get(hash) as { status: string } | undefined;
+    return row?.status;
+  }
+
   storeEntities(urlHash: string, entities: Entity[]): void {
     const del = this.db.prepare('DELETE FROM entities WHERE url_hash = ?');
     const ins = this.db.prepare(

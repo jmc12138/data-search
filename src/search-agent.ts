@@ -18,7 +18,7 @@ export interface SeedUrl {
  * 不排序不筛选，按 Serper 返回 + 去重顺序返回（抓取就是抓取）。
  * score = Serper 返回的 Google 排名 position（仅供参考，不用于排序）。
  */
-export async function retrieveAndRank(keywords: string[], _intentRaw?: string): Promise<SeedUrl[]> {
+export async function retrieveAndRank(keywords: string[]): Promise<SeedUrl[]> {
   const retriever = new SerperSearch();
   // 并发检索（SerperSearch 内部 pLimit 限并发=SERPER_CONCURRENCY）；Promise.all 保序
   const results = await Promise.all(

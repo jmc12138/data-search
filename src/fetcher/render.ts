@@ -57,9 +57,9 @@ export async function renderPage(
     let resp;
     try {
       resp = await pg.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-      // 再等网络静默（最多 8s），让 JS 渲染完；超时无妨，取当前 DOM
+      // 再等网络静默（独立上限），让 JS 渲染完；超时无妨，取当前 DOM
       try {
-        await pg.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 8_000) });
+        await pg.waitForLoadState('networkidle', { timeout: settings.RENDER_NETWORKIDLE_MS });
       } catch {
         /* networkidle 超时不致命 */
       }

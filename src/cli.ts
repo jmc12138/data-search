@@ -84,7 +84,7 @@ async function runSearch(
     console.log(pc.bold(`\n=== search (关键词 → 检索 → 抓 raw → 渲染) ===`));
     console.log(`输入关键词: ${absIn} (${keywords.length} 条)`);
     console.log(`检索中(并发 Serper)…\n`);
-    seedUrls = await retrieveAndRank(keywords, keywords.join(' '));
+    seedUrls = await retrieveAndRank(keywords);
     console.log(`搜索完成: ${keywords.length} 关键词 → ${seedUrls.length} 去重网址\n`);
     fs.mkdirSync(outDir, { recursive: true });
     if (!seedUrls.length) {
@@ -159,10 +159,7 @@ async function runSearch(
   const okUrls: string[] = [];
   for (const u of allTargets) {
     const nu = normalizeUrl(u);
-    const row = store.db
-      .prepare('SELECT status FROM pages WHERE url_hash = ?')
-      .get(store.hashOf(nu)) as { status: string } | undefined;
-    if (row?.status === 'ok') okUrls.push(u);
+    if (store.statusOf(store.hashOf(nu)) === 'ok') okUrls.push(u);
   }
   if (renderOk && okUrls.length) {
     fs.mkdirSync(shotDir, { recursive: true });
@@ -213,12 +210,9 @@ async function runSearch(
   } else if (!renderOk) {
     console.log(pc.gray('\n[2/2] 跳过渲染(--no-render)，只保留静态 raw'));
   }
+  // fetched/skipped 明细（含渲染后状态）
+  const stats = store.pageStats();
   store.close();
-
-  // 写 fetched/skipped 明细（从 DB 重查，含渲染后状态）
-  const store2 = openStore();
-  const stats = store2.pageStats();
-  store2.close();
 
   console.log(pc.bold(`\n--- search 结果 ---`));
   console.log(`网址: ${seedUrls.length} | DB 页面: ${stats.pages} (ok=${stats.ok} skipped=${stats.skipped})` + (cached ? ` | 本次跳过已抓 ${cached}` : ''));
