@@ -27,7 +27,8 @@ export const config = {
   SERPER_PAGES: 1, // 每个关键词取几页（1 页 ~10 条，每页 1 credit）
 
   // ---- 抓取 ----
-  CONCURRENCY: 60, // 抓取并发（静态 fetch + Playwright 渲染混跑；太高耗内存/被限流）
+  CONCURRENCY: 60, // 静态抓取并发（fetchPage，HTTP 轻，可高）
+  RENDER_CONCURRENCY: 10, // JS 渲染并发（Playwright，每页~50-100MB，太高会 OOM）
   REQUEST_TIMEOUT: 8, // fetch 整体超时（秒）；连不上的页快速失败
   HTTP_RETRIES: 1, // fetch 失败重试次数（连接超时/5xx）；0=不重试
   RENDER_WAIT_MS: 3000, // Playwright 渲染后额外等待（ms），给 JS 动态列表加载

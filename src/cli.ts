@@ -20,28 +20,21 @@ function openStore(): SqliteStore {
   return store;
 }
 
-/** 抓单个 URL（fallback/all/none 统一逻辑）。返回 page + 可选截图。 */
-async function fetchOne(
-  url: string,
-  shotMode: 'fallback' | 'all' | 'none',
-  waitMs: number,
-): Promise<{ page: Page; screenshot: Buffer | null }> {
-  const takeShot = shotMode !== 'none';
-  if (url.toLowerCase().endsWith('.pdf')) return { page: await fetchPage(url), screenshot: null };
-  if (shotMode === 'all') return renderPage(url, { screenshot: takeShot, waitMs });
-  const p = await fetchPage(url);
-  if (p.status !== 'ok') return { page: p, screenshot: null }; // 连不上/超时/4xx → 不再 render，直接 skip
-  // fallback/none: 静态正文足够就不渲染（快）
-  if ((p.text?.length ?? 0) >= 200) return { page: p, screenshot: null };
-  // 静态不够(JS 渲染页) → Playwright 渲染拿正文（none 也渲染，只是不截图）
-  return renderPage(url, { screenshot: takeShot, waitMs });
+/** 读 urls.txt → url 列表（第 2 列，跳过 # 注释）。 */
+function readUrlsFile(urlsFile: string, fs: typeof import('node:fs')): string[] {
+  return fs
+    .readFileSync(urlsFile, 'utf8')
+    .split(/\r?\n/)
+    .filter((l) => l && !l.startsWith('#'))
+    .map((l) => l.split('\t')[1]?.trim())
+    .filter((u): u is string => !!u && /^https?:\/\//i.test(u));
 }
 
-/* ---------------- search: 关键词 txt → 检索 → 抓取 → 落盘 ---------------- */
+/* ---------------- search: 关键词 → 检索 → 静态抓 raw → 渲染 → 落盘 ---------------- */
 
 async function runSearch(
   input: string,
-  opts: { maxPages?: number; shots?: 'fallback' | 'all' | 'none'; dir?: string; resume?: string },
+  opts: { maxPages?: number; dir?: string; resume?: string; noRender?: boolean },
 ): Promise<void> {
   const fs = await import('node:fs');
   const path = await import('node:path');
@@ -62,24 +55,17 @@ async function runSearch(
   let seedUrls: SeedUrl[];
   let kwCount = 0;
   if (opts.resume) {
-    // 续跑：读已有 urls.txt，不重新检索（省 Serper credits）
     const urlsFile = path.join(outDir, 'urls.txt');
     if (!fs.existsSync(urlsFile)) {
       console.error(pc.red(`续跑失败: 找不到 ${urlsFile}`));
       process.exit(1);
     }
-    seedUrls = fs
-      .readFileSync(urlsFile, 'utf8')
-      .split(/\r?\n/)
-      .filter((l) => l && !l.startsWith('#'))
-      .map((l) => {
-        const [, url, ...title] = l.split('\t');
-        return { url, normalizedUrl: normalizeUrl(url), domain: domainOf(url), title: title.join('\t') || '', snippet: '', score: 0 };
-      });
+    seedUrls = readUrlsFile(urlsFile, fs).map((url) => ({
+      url, normalizedUrl: normalizeUrl(url), domain: domainOf(url), title: '', snippet: '', score: 0,
+    }));
     console.log(pc.bold(`\n=== search --resume (续跑) ===`));
     console.log(`从 ${urlsFile} 读 ${seedUrls.length} 网址\n`);
   } else {
-    // 正常：关键词 → 检索
     const absIn = path.resolve(input);
     if (!fs.existsSync(absIn)) {
       console.error(pc.red(`找不到输入文件: ${absIn}`));
@@ -95,7 +81,7 @@ async function runSearch(
       process.exit(1);
     }
     kwCount = keywords.length;
-    console.log(pc.bold(`\n=== search (关键词 → 检索 → 抓取 → 落盘) ===`));
+    console.log(pc.bold(`\n=== search (关键词 → 检索 → 抓 raw → 渲染) ===`));
     console.log(`输入关键词: ${absIn} (${keywords.length} 条)`);
     console.log(`检索中(并发 Serper)…\n`);
     seedUrls = await retrieveAndRank(keywords, keywords.join(' '));
@@ -116,13 +102,10 @@ async function runSearch(
     console.log(pc.green(`✓ 网址列表(${seedUrls.length}) → ${path.join(outDir, 'urls.txt')}`));
   }
 
-  // 去重 + 抓取
-  const shotMode = opts.shots ?? 'fallback';
-  const maxPages = opts.maxPages ?? seedUrls.length; // 默认抓全部搜到的
+  // 去重（跳过已抓）
+  const maxPages = opts.maxPages ?? seedUrls.length;
   const store = openStore();
-
   const allTargets = seedUrls.slice(0, maxPages).map((s) => s.url);
-  // 去重：跳过 DB 已抓(status=ok 且 TTL 内)，不重复爬
   const toFetch: string[] = [];
   let cached = 0;
   for (const u of allTargets) {
@@ -134,81 +117,120 @@ async function runSearch(
     toFetch.push(u);
   }
   console.log(`待抓: ${toFetch.length}/${allTargets.length}` + (cached ? ` (跳过 ${cached} 个已抓)` : ''));
-  if (!toFetch.length) {
-    console.log(pc.green('全部已抓，无需再爬。'));
-    store.close();
-    audit.endRun({ keywords: kwCount, seeds: seedUrls.length, cached, dir: outDir });
-    return;
+  if (!toFetch.length && cached) {
+    console.log(pc.green('全部已抓。'));
   }
 
-  const modeDesc =
-    shotMode === 'all' ? '全量 Playwright' : shotMode === 'none' ? '静态优先, JS页渲染不截图' : '静态优先, JS页渲染+截图';
-  console.log(`抓取 ${toFetch.length} 个网址(截图=${shotMode}: ${modeDesc}) …`);
+  // ① 静态抓 raw HTML（高并发 fetch，不渲染）
+  fs.mkdirSync(rawDir, { recursive: true });
+  fs.mkdirSync(textDir, { recursive: true });
   const pLimit = (await import('p-limit')).default;
-  const renderLim = pLimit(settings.CONCURRENCY);
-  let done = 0;
-  let rendered: Array<{ page: Page; screenshot: Buffer | null }>;
-  try {
-    rendered = await Promise.all(
+  if (toFetch.length) {
+    console.log(`\n[1/2] 静态抓取 ${toFetch.length} 个网址(并发 ${settings.CONCURRENCY})…`);
+    const fetchLim = pLimit(settings.CONCURRENCY);
+    let fdone = 0;
+    const pages = await Promise.all(
       toFetch.map((u) =>
-        renderLim(async () => {
-          const r = await fetchOne(u, shotMode, settings.RENDER_WAIT_MS);
-          done++;
-          console.log(`  [${done}/${toFetch.length}] ${r.page.status === 'ok' ? pc.green('✓') : pc.red('✗')} ${u}`);
-          return r;
+        fetchLim(async () => {
+          const p = await fetchPage(u);
+          fdone++;
+          console.log(`  [${fdone}/${toFetch.length}] ${p.status === 'ok' ? pc.green('✓') : pc.red('✗')} ${u}`);
+          return p;
         }),
       ),
     );
-  } finally {
-    await closeBrowser(); // 渲染完或异常都关浏览器，避免 Chromium 泄漏
+    // 落盘 raw + 静态 text + DB
+    for (const p of pages) {
+      const nu = normalizeUrl(p.url);
+      const domain = domainOf(p.url);
+      const { rawHtmlPath, textPath } = savePageArtifacts(p, nu, rawDir, textDir);
+      const htmlRel = rawHtmlPath ? path.relative(process.cwd(), rawHtmlPath) : undefined;
+      store.upsertPage(p, nu, domain, htmlRel);
+      if (p.outboundLinks.length) store.insertLinks(store.hashOf(nu), p.outboundLinks);
+      audit.logFetch({ url: p.url, status: p.status, httpStatus: p.httpStatus, reason: p.skipReason, links: p.outboundLinks.length });
+    }
   }
 
-  // 落盘 + DB
-  fs.mkdirSync(rawDir, { recursive: true });
-  fs.mkdirSync(textDir, { recursive: true });
-  fs.mkdirSync(shotDir, { recursive: true });
-  let okCount = 0;
-  let skipCount = 0;
+  // ② 渲染（默认对全部 ok 页并行 JS 渲染；--no-render 跳过）
+  let renderedCount = 0;
   let shotCount = 0;
-  const fetchedLines: string[] = [];
-  const skippedLines: string[] = [];
-  for (const { page: p, screenshot } of rendered) {
-    const nu = normalizeUrl(p.url);
-    const domain = domainOf(p.url);
-    const { rawHtmlPath, textPath, shotPath } = savePageArtifacts(p, nu, rawDir, textDir, shotDir, screenshot);
-    if (shotPath) shotCount++;
-    const htmlRel = rawHtmlPath ? path.relative(process.cwd(), rawHtmlPath) : undefined;
-    store.upsertPage(p, nu, domain, htmlRel);
-    if (p.outboundLinks.length) store.insertLinks(store.hashOf(nu), p.outboundLinks);
-    audit.logFetch({ url: p.url, status: p.status, httpStatus: p.httpStatus, reason: p.skipReason, links: p.outboundLinks.length });
-    if (p.status === 'ok') {
-      okCount++;
-      if (domain) store.bumpDomain(domain, { pages: 1, links: p.outboundLinks.length });
-      fetchedLines.push(
-        [p.httpStatus ?? '-', (p.text?.length ?? 0), rawHtmlPath ? path.basename(rawHtmlPath) : '-', path.basename(textPath), shotPath ? path.basename(shotPath) : '-', p.url].join('\t'),
-      );
-    } else {
-      skipCount++;
-      skippedLines.push(`${p.skipReason ?? '(unknown)'}\t${p.url}`);
+  const renderOk = !opts.noRender;
+  // 待渲染 = 所有 ok 页（本次新抓的 + 历史缓存 ok 的），按 url
+  const okUrls: string[] = [];
+  for (const u of allTargets) {
+    const nu = normalizeUrl(u);
+    const row = store.db
+      .prepare('SELECT status FROM pages WHERE url_hash = ?')
+      .get(store.hashOf(nu)) as { status: string } | undefined;
+    if (row?.status === 'ok') okUrls.push(u);
+  }
+  if (renderOk && okUrls.length) {
+    fs.mkdirSync(shotDir, { recursive: true });
+    // 渲染断点：跳过已渲染的（shots/<hash>.png 存在），中断重跑只渲染未完成的
+    let skippedRender = 0;
+    const toRender = okUrls.filter((url) => {
+      const hash = store.hashOf(normalizeUrl(url));
+      const done = fs.existsSync(path.join(shotDir, `${hash}.png`));
+      if (done) skippedRender++;
+      return !done;
+    });
+    console.log(`\n[2/2] JS 渲染 ${toRender.length} 个 ok 页(跳过 ${skippedRender} 已渲染，并发 ${settings.RENDER_CONCURRENCY}${settings.RENDER_WAIT_MS ? `，每页等 ${settings.RENDER_WAIT_MS}ms` : ''})…`);
+    const renderLim = pLimit(settings.RENDER_CONCURRENCY);
+    let rdone = 0;
+    const BATCH = Math.max(10, settings.RENDER_CONCURRENCY * 5); // 每批页数：批间重启浏览器释放内存，防长任务 OOM
+    try {
+      for (let i = 0; i < toRender.length; i += BATCH) {
+        const batch = toRender.slice(i, i + BATCH);
+        await Promise.all(
+          batch.map((url) =>
+            renderLim(async () => {
+              try {
+                const r = await renderPage(url, { screenshot: true, waitMs: settings.RENDER_WAIT_MS });
+                const hash = store.hashOf(normalizeUrl(url));
+                if (r.page.text) fs.writeFileSync(path.join(textDir, `${hash}.txt`), r.page.text, 'utf8');
+                if (r.screenshot) {
+                  fs.writeFileSync(path.join(shotDir, `${hash}.png`), r.screenshot);
+                  shotCount++;
+                }
+                renderedCount++;
+              } catch {
+                /* 渲染失败保留静态正文（下次重跑会重试，因无 shot） */
+              }
+              rdone++;
+              console.log(`  [${rdone}/${toRender.length}] ${url}`);
+            }),
+          ),
+        );
+        // 批间关闭并重启浏览器，释放 Chromium 内存，防止长任务累积 OOM
+        if (i + BATCH < toRender.length) {
+          await closeBrowser();
+          console.log(pc.gray(`  --- 已渲染 ${rdone}/${toRender.length}，重启浏览器释放内存 ---`));
+        }
+      }
+    } finally {
+      await closeBrowser();
     }
+  } else if (!renderOk) {
+    console.log(pc.gray('\n[2/2] 跳过渲染(--no-render)，只保留静态 raw'));
   }
   store.close();
 
-  fs.writeFileSync(path.join(outDir, 'fetched.txt'),
-    '# http_status\ttext_chars\traw_html\ttext_file\tshot\turl\n' + fetchedLines.join('\n') + '\n', 'utf8');
-  fs.writeFileSync(path.join(outDir, 'skipped.txt'),
-    '# reason\turl\n' + skippedLines.join('\n') + '\n', 'utf8');
+  // 写 fetched/skipped 明细（从 DB 重查，含渲染后状态）
+  const store2 = openStore();
+  const stats = store2.pageStats();
+  store2.close();
 
   console.log(pc.bold(`\n--- search 结果 ---`));
-  console.log(`网址: ${seedUrls.length} | 抓取: ok=${okCount} skipped=${skipCount} / ${rendered.length}${cached ? ` (跳过已抓 ${cached})` : ''} | 截图 ${shotCount}`);
+  console.log(`网址: ${seedUrls.length} | DB 页面: ${stats.pages} (ok=${stats.ok} skipped=${stats.skipped})` + (cached ? ` | 本次跳过已抓 ${cached}` : ''));
+  if (renderOk) console.log(`渲染: ${renderedCount} 页 | 截图 ${shotCount} 张`);
   console.log(pc.bold(`产物目录: ${outDir}`));
   const tok = tokenSnapshot();
   const cost = estimatedCostUsd();
   console.log(pc.gray(`pro in/out: ${tok.proIn}/${tok.proOut} | $${cost.pro.toFixed(4)} | ${((Date.now() - started) / 1000).toFixed(1)}s`));
-  if (skipCount > 0) {
-    console.log(pc.gray(`中断后续跑: npm run dev -- search ${input} --resume ${outDir}`));
+  if (stats.skipped > 0) {
+    console.log(pc.gray(`中断续跑: npm run dev -- search ${input} --resume ${outDir}`));
   }
-  audit.endRun({ keywords: kwCount, seeds: seedUrls.length, pages: rendered.length, ok: okCount, skipped: skipCount, shots: shotCount, cached, dir: outDir, tokens: tok, cost });
+  audit.endRun({ keywords: kwCount, seeds: seedUrls.length, pages: stats.pages, ok: stats.ok, skipped: stats.skipped, rendered: renderedCount, shots: shotCount, cached, dir: outDir, tokens: tok, cost });
 }
 
 /* ---------------- expand: 提示词 txt → agentic 扩展关键词 ---------------- */
@@ -268,18 +290,18 @@ async function main(): Promise<void> {
 
   program
     .command('search <input>')
-    .description('关键词 txt → Serper 检索 → 抓取渲染 → 落盘。自动去重(跳过已抓页)；--resume 续跑')
+    .description('关键词 txt → 检索 → 静态抓 raw → JS 渲染全部(正文+截图)。--no-render 只抓 raw 不渲染')
     .option('--max-pages <n>', '最多抓取页数(默认抓全部搜到的)')
-    .option('--shots <mode>', '截图模式: fallback(默认) | all | none', 'fallback')
     .option('--dir <path>', '产物目录(默认 data/search/<ts>__<slug>)')
-    .option('--resume <dir>', '续跑: 从已有产物目录的 urls.txt 继续抓未完成的')
+    .option('--resume <dir>', '续跑: 从已有产物目录的 urls.txt 继续')
+    .option('--no-render', '只静态抓 raw，不 JS 渲染(快，但 JS 页正文少)')
     .action(
-      async (input: string, opts: { maxPages?: string; shots: string; dir?: string; resume?: string }) => {
+      async (input: string, opts: { maxPages?: string; dir?: string; resume?: string; noRender?: boolean }) => {
         await runSearch(input, {
           maxPages: opts.maxPages ? Number(opts.maxPages) : undefined,
-          shots: opts.shots as 'fallback' | 'all' | 'none',
           dir: opts.dir,
           resume: opts.resume,
+          noRender: opts.noRender,
         });
       },
     );
@@ -288,7 +310,7 @@ async function main(): Promise<void> {
     .command('expand <input>')
     .description('需求提示词 txt → Claude Code agent + DeepSeek v4-pro 自主扩展关键词 → 写 <input>.expanded.txt')
     .option('-o, --output <path>', '输出文件路径(默认 <input>.expanded.txt)')
-    .option('--max-turns <n>', `agent 最大轮数(默认 ${settings.AGENT_MAX_TURNS}, .env AGENT_MAX_TURNS 可改)`)
+    .option('--max-turns <n>', `agent 最大轮数(默认 ${settings.AGENT_MAX_TURNS})`)
     .option('--no-web-search', '禁用 WebSearch(省费用)')
     .action(
       async (input: string, opts: { output?: string; maxTurns?: string; webSearch?: boolean }) => {
