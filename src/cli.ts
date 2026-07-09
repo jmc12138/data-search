@@ -290,12 +290,13 @@ async function main(): Promise<void> {
     .option('--resume <dir>', '续跑: 从已有产物目录的 urls.txt 继续')
     .option('--no-render', '只静态抓 raw，不 JS 渲染(快，但 JS 页正文少)')
     .action(
-      async (input: string, opts: { maxPages?: string; dir?: string; resume?: string; noRender?: boolean }) => {
+      async (input: string, opts: { maxPages?: string; dir?: string; resume?: string; render?: boolean }) => {
         await runSearch(input, {
           maxPages: opts.maxPages ? Number(opts.maxPages) : undefined,
           dir: opts.dir,
           resume: opts.resume,
-          noRender: opts.noRender,
+          // commander 把 `--no-render` 存成 opts.render=false（默认 true）
+          noRender: opts.render === false,
         });
       },
     );
