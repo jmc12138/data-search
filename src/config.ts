@@ -30,7 +30,8 @@ export const config = {
   CONCURRENCY: 60, // 静态抓取并发（fetchPage，HTTP 轻，可高）
   RENDER_CONCURRENCY: 10, // JS 渲染并发（Playwright，每页~50-100MB，太高会 OOM）
   REQUEST_TIMEOUT: 8, // fetch 整体超时（秒）；连不上的页快速失败
-  HTTP_RETRIES: 1, // fetch 失败重试次数（连接超时/5xx）；0=不重试
+  HTTP_RETRIES: 1, // fetch 失败重试次数（连接超时/5xx/429）；0=不重试
+  MAX_RESPONSE_BYTES: 8 * 1024 * 1024, // 响应体上限(8MB)：超过即截断，防大文件吃满内存
   RENDER_WAIT_MS: 3000, // Playwright 渲染后额外等待（ms），给 JS 动态列表加载
   RENDER_TIMEOUT_MS: 15000, // Playwright goto 导航超时（ms）；JS 重的站/无代理需要更久
   RENDER_NETWORKIDLE_MS: 8000, // 等网络静默上限（ms），独立于 goto 超时
@@ -49,8 +50,8 @@ export const config = {
 
   // ---- 抓取黑名单域名（社交/视频/电商等，retrieveAndRank 过滤，不爬不存）----
   BLACKLIST_DOMAINS: [
-    'youtube.com', 'facebook.com', 'twitter.com', 'x.com', 'reddit.com',
-    'instagram.com', 'linkedin.com', 'tiktok.com', 'pinterest.com', 'quora.com',
+    'youtube.com', 'youtu.be', 'facebook.com', 'fb.com', 'twitter.com', 'x.com', 't.co',
+    'reddit.com', 'instagram.com', 'linkedin.com', 'tiktok.com', 'pinterest.com', 'quora.com',
     'amazon.com', 'ebay.com', 'aliexpress.com',
   ],
 } as const;

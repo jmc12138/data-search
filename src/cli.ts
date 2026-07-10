@@ -183,7 +183,10 @@ async function runSearch(
             renderLim(async () => {
               try {
                 const r = await renderPage(url, { screenshot: true, waitMs: settings.RENDER_WAIT_MS });
-                const hash = store.hashOf(normalizeUrl(url));
+                const nu = normalizeUrl(url);
+                const hash = store.hashOf(nu);
+                // 渲染成功且拿到正文 → 回写 DB（统一数据源为 DB，txt/截图只当产物）
+                if (r.page.status === 'ok' && r.page.text) store.updateRenderedPage(nu, r.page);
                 if (r.page.text) fs.writeFileSync(path.join(textDir, `${hash}.txt`), r.page.text, 'utf8');
                 if (r.screenshot) {
                   fs.writeFileSync(path.join(shotDir, `${hash}.png`), r.screenshot);
@@ -262,6 +265,8 @@ async function runExpand(
   const kws = r.keywords;
   if (!kws.length) {
     console.error(pc.red(`✗ 扩展出 0 条关键词（agent 失败/超预算/超时）。rawResult: ${r.rawResult.slice(0, 200)}`));
+    audit.endRun({ keywords: 0, cost: r.costUsd, numTurns: r.numTurns });
+    process.exit(1); // 非零退出码，便于上层脚本发现失败（不写空文件）
   }
 
   const outPath = opts.output

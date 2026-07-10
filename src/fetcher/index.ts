@@ -1,7 +1,7 @@
 import { settings } from '../config.js';
 import { contentHash } from '../normalize.js';
 import type { Page } from '../models.js';
-import { httpGet } from './http.js';
+import { httpGet, decodeBody } from './http.js';
 import { extract } from './extract.js';
 import { extractPdf } from './pdf.js';
 
@@ -31,8 +31,14 @@ export async function fetchPage(url: string): Promise<Page> {
 
   const ct = res.contentType.toLowerCase();
 
+  // 大文件被截断的二进制/PDF：数据不完整，直接 skip 免得半截解析出垃圾
+  if (res.truncated && !(ct.includes('html') || ct.includes('xml') || ct.includes('text'))) {
+    return { ...base, httpStatus: res.status, contentType: ct, skipReason: 'response too large (truncated)' };
+  }
+
   // PDF
   if (ct.includes('pdf') || url.toLowerCase().endsWith('.pdf')) {
+    if (res.truncated) return { ...base, httpStatus: res.status, contentType: ct, skipReason: 'pdf too large (truncated)' };
     try {
       const text = await extractPdf(res.buf);
       if (!text) return { ...base, httpStatus: res.status, contentType: ct, skipReason: 'empty/scanned pdf' };
@@ -47,7 +53,7 @@ export async function fetchPage(url: string): Promise<Page> {
     return { ...base, httpStatus: res.status, contentType: ct, skipReason: `content-type ${ct}` };
   }
 
-  const html = res.buf.toString('utf8');
+  const html = decodeBody(res.buf, res.contentType);
   const ext = extract(html, res.finalUrl || url);
   return pageOk(url, res, ct, ext.text, ext.title, ext.outboundLinks, html);
 }

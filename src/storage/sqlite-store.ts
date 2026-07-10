@@ -84,6 +84,33 @@ export class SqliteStore implements Store {
       });
   }
 
+  /** 用渲染后的正文/标题回写已有页面（title/text/content_hash/status/fetched_at），不动 raw_html_path 与 domain。 */
+  updateRenderedPage(normalizedUrl: string, p: Page): void {
+    const hash = urlHash(normalizedUrl);
+    this.db
+      .prepare(
+        `UPDATE pages SET
+           title = @title,
+           text = @text,
+           content_hash = @content_hash,
+           final_url = COALESCE(@final_url, final_url),
+           http_status = COALESCE(@http_status, http_status),
+           status = @status,
+           fetched_at = @fetched_at
+         WHERE url_hash = @url_hash`,
+      )
+      .run({
+        url_hash: hash,
+        title: p.title ?? null,
+        text: p.text ?? null,
+        content_hash: p.contentHash || null,
+        final_url: p.finalUrl ?? null,
+        http_status: p.httpStatus ?? null,
+        status: p.status,
+        fetched_at: p.fetchedAt,
+      });
+  }
+
   /** 返回该页 url_hash（方便上游关联实体）。 */
   hashOf(normalizedUrl: string): string {
     return urlHash(normalizedUrl);
