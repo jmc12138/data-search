@@ -34,12 +34,22 @@ const SIGNALS = [
   '声波/声学', 'APRS/其他业余数据', '雷电/气象', '其他',
 ] as const;
 
+/** 只保留合法枚举项（模型偶尔会给数组里塞非法值）。 */
+function keepValid<T extends string>(allowed: readonly T[]) {
+  return (v: unknown): T[] =>
+    Array.isArray(v) ? (v.filter((x): x is T => (allowed as readonly string[]).includes(x as string))) : [];
+}
+/** 非法/缺失的 role 一律归 null，而不是让整条标签解析失败。 */
+function coerceRole(v: unknown): string | null {
+  return typeof v === 'string' && (ROLES as readonly string[]).includes(v) ? v : null;
+}
+
 const LabelSchema = z.object({
   keep: z.enum(KEEP),
-  qwl_layers: z.array(z.enum(LAYERS)).default([]),
-  role: z.enum(ROLES).nullable().default(null),
+  qwl_layers: z.preprocess(keepValid(LAYERS), z.array(z.enum(LAYERS))).default([]),
+  role: z.preprocess(coerceRole, z.enum(ROLES).nullable()).default(null),
   seed_value: z.enum(SEED),
-  signal_domains: z.array(z.enum(SIGNALS)).default([]),
+  signal_domains: z.preprocess(keepValid(SIGNALS), z.array(z.enum(SIGNALS))).default([]),
   entity_name: z.string().nullable().default(null),
   confidence: z.number().min(0).max(1).default(0),
   evidence: z.string().default(''),
