@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SqliteStore } from '../src/storage/sqlite-store.js';
 import { normalizeUrl, urlHash } from '../src/normalize.js';
 import type { Page } from '../src/models.js';
@@ -91,5 +95,62 @@ describe('SqliteStore.upsertPage + pageStats', () => {
     expect(stats.skipped).toBe(1);
     expect(stats.domains).toBe(2);
     s.close();
+  });
+});
+
+describe('SqliteStore.updateRenderedPage', () => {
+  // 用临时文件库（非 :memory:），以便另开连接断言 text 真被回写
+  function tmpStore(): { s: SqliteStore; path: string; dir: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'dsstore-'));
+    const path = join(dir, 'test.db');
+    const s = new SqliteStore(path);
+    s.init();
+    return { s, path, dir };
+  }
+
+  it('回写渲染正文/标题/状态，且不新增行、不动 raw_html_path/domain', () => {
+    const { s, path, dir } = tmpStore();
+    const url = 'https://e.com/list';
+    const nu = normalizeUrl(url);
+    // 静态抓：skipped + 有 raw_html_path
+    s.upsertPage(
+      { ...makePage(url, 'skipped'), title: '静态标题', text: '静态短正文' },
+      nu, 'e.com', 'data/raw/abc.html',
+    );
+    // 渲染回写：ok + JS 渲染出的长正文
+    s.updateRenderedPage(nu, {
+      url, title: '渲染后标题', text: 'JS 渲染出的实例列表 kiwisdr openwebrx',
+      outboundLinks: [], contentHash: 'newhash', fetchedAt: new Date().toISOString(), status: 'ok',
+    });
+
+    expect(s.statusOf(s.hashOf(nu))).toBe('ok');
+    expect(s.pageStats().pages).toBe(1); // 没新增行
+    s.close();
+
+    // 另开连接核对字段
+    const raw = new Database(path);
+    const row = raw.prepare('SELECT title, text, content_hash, raw_html_path, domain, status FROM pages WHERE url_hash = ?')
+      .get(urlHash(nu)) as { title: string; text: string; content_hash: string; raw_html_path: string; domain: string; status: string };
+    raw.close();
+    rmSync(dir, { recursive: true, force: true });
+
+    expect(row.title).toBe('渲染后标题');
+    expect(row.text).toContain('实例列表');
+    expect(row.content_hash).toBe('newhash');
+    expect(row.status).toBe('ok');
+    expect(row.raw_html_path).toBe('data/raw/abc.html'); // 未被清空
+    expect(row.domain).toBe('e.com'); // 未被改动
+  });
+
+  it('对不存在的页面回写是 no-op（不报错、不插入）', () => {
+    const { s, dir } = tmpStore();
+    const nu = normalizeUrl('https://nope.com/x');
+    s.updateRenderedPage(nu, {
+      url: 'https://nope.com/x', title: 't', text: 'x',
+      outboundLinks: [], contentHash: 'h', fetchedAt: new Date().toISOString(), status: 'ok',
+    });
+    expect(s.pageStats().pages).toBe(0);
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 });
