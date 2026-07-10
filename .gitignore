@@ -12,3 +12,9 @@ prompt.expanded.txt
 test-kw.txt
 *.expanded.txt
 *.keywords.txt
+
+# 数据库与导出产物(分类结果等)
+*.db
+*.sqlite
+*.sqlite3
+*.csv
