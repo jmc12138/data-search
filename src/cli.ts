@@ -9,10 +9,17 @@ import { agenticExpand } from './agent-expand.js';
 import { audit } from './audit.js';
 import { SqliteStore } from './storage/sqlite-store.js';
 import { savePageArtifacts } from './storage/files.js';
-import { tokenSnapshot, estimatedCostUsd } from './llm.js';
+import { ArgError, parseNonNegInt } from './args.js';
 import type { Page } from './models.js';
 
 /* ---------------- 工具 ---------------- */
+
+/** 把异常转成给用户看的红字消息：ArgError 只显示 message，其它显示 stack。 */
+function fatalMsg(e: unknown): string {
+  if (e instanceof ArgError) return e.message;
+  if (e instanceof Error) return `致命错误: ${e.stack ?? e.message}`;
+  return `致命错误: ${String(e)}`;
+}
 
 function openStore(): SqliteStore {
   const store = new SqliteStore();
@@ -221,13 +228,11 @@ async function runSearch(
   console.log(`网址: ${seedUrls.length} | DB 页面: ${stats.pages} (ok=${stats.ok} skipped=${stats.skipped})` + (cached ? ` | 本次跳过已抓 ${cached}` : ''));
   if (renderOk) console.log(`渲染: ${renderedCount} 页 | 截图 ${shotCount} 张`);
   console.log(pc.bold(`产物目录: ${outDir}`));
-  const tok = tokenSnapshot();
-  const cost = estimatedCostUsd();
-  console.log(pc.gray(`pro in/out: ${tok.proIn}/${tok.proOut} | $${cost.pro.toFixed(4)} | ${((Date.now() - started) / 1000).toFixed(1)}s`));
+  console.log(pc.gray(`耗时 ${((Date.now() - started) / 1000).toFixed(1)}s`));
   if (stats.skipped > 0) {
     console.log(pc.gray(`中断续跑: npm run dev -- search ${input} --resume ${outDir}`));
   }
-  audit.endRun({ keywords: kwCount, seeds: seedUrls.length, pages: stats.pages, ok: stats.ok, skipped: stats.skipped, rendered: renderedCount, shots: shotCount, cached, dir: outDir, tokens: tok, cost });
+  audit.endRun({ keywords: kwCount, seeds: seedUrls.length, pages: stats.pages, ok: stats.ok, skipped: stats.skipped, rendered: renderedCount, shots: shotCount, cached, dir: outDir });
 }
 
 /* ---------------- expand: 提示词 txt → agentic 扩展关键词 ---------------- */
@@ -296,13 +301,19 @@ async function main(): Promise<void> {
     .option('--no-render', '只静态抓 raw，不 JS 渲染(快，但 JS 页正文少)')
     .action(
       async (input: string, opts: { maxPages?: string; dir?: string; resume?: string; render?: boolean }) => {
-        await runSearch(input, {
-          maxPages: opts.maxPages ? Number(opts.maxPages) : undefined,
-          dir: opts.dir,
-          resume: opts.resume,
-          // commander 把 `--no-render` 存成 opts.render=false（默认 true）
-          noRender: opts.render === false,
-        });
+        try {
+          const maxPages = opts.maxPages !== undefined ? parseNonNegInt(opts.maxPages, '--max-pages') : undefined;
+          await runSearch(input, {
+            maxPages,
+            dir: opts.dir,
+            resume: opts.resume,
+            // commander 把 `--no-render` 存成 opts.render=false（默认 true）
+            noRender: opts.render === false,
+          });
+        } catch (e) {
+          console.error(pc.red(fatalMsg(e)));
+          process.exit(1);
+        }
       },
     );
 
@@ -314,11 +325,17 @@ async function main(): Promise<void> {
     .option('--no-web-search', '禁用 WebSearch(省费用)')
     .action(
       async (input: string, opts: { output?: string; maxTurns?: string; webSearch?: boolean }) => {
-        await runExpand(input, {
-          output: opts.output,
-          maxTurns: opts.maxTurns ? Number(opts.maxTurns) : undefined,
-          webSearch: opts.webSearch,
-        });
+        try {
+          const maxTurns = opts.maxTurns !== undefined ? parseNonNegInt(opts.maxTurns, '--max-turns') : undefined;
+          await runExpand(input, {
+            output: opts.output,
+            maxTurns,
+            webSearch: opts.webSearch,
+          });
+        } catch (e) {
+          console.error(pc.red(fatalMsg(e)));
+          process.exit(1);
+        }
       },
     );
 

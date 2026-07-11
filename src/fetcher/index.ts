@@ -1,4 +1,3 @@
-import { settings } from '../config.js';
 import { contentHash } from '../normalize.js';
 import type { Page } from '../models.js';
 import { httpGet, decodeBody } from './http.js';
@@ -80,11 +79,4 @@ function pageOk(
     fetchedAt: new Date().toISOString(),
     status: 'ok',
   };
-}
-
-/** thin-slice 用：全局并发 fetch。 */
-export async function fetchAll(urls: string[], concurrency = settings.CONCURRENCY): Promise<Page[]> {
-  const pLimit = (await import('p-limit')).default;
-  const lim = pLimit(concurrency);
-  return Promise.all(urls.map((u) => lim(() => fetchPage(u))));
 }

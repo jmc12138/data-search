@@ -11,8 +11,9 @@ import {
   addUsage,
   tokenSnapshot,
   estimatedCostUsd,
-  concurrencyLevel,
 } from './llm.js';
+import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
+import { applySchema } from './storage/schema.js';
 
 /* ============================================================
  * 网页分类：deepseek-v4-pro 逐页出「器网链云」5-facet 结构化标签。
@@ -209,7 +210,7 @@ async function classifyOne(row: PageRow, links?: LinkInfo): Promise<Label | null
       { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', row.text ?? '', links) },
     ],
   });
-  addUsage('pro', resp.usage as never);
+  addUsage('pro', resp.usage as Parameters<typeof addUsage>[1]);
   const raw = resp.choices[0]?.message?.content ?? '';
   if (!raw.trim()) return null;
   const parsed = LabelSchema.safeParse(parseJsonLoose(stripFences(raw)));
@@ -235,26 +236,18 @@ interface Args {
   db: string;
 }
 
-function intArg(v: string | undefined, flag: string): number {
-  const n = Number(v);
-  if (!Number.isFinite(n) || n < 0) {
-    console.error(pc.red(`${flag} 需要一个非负整数，收到: ${v}`));
-    process.exit(1);
-  }
-  return Math.floor(n);
-}
-
 function parseArgs(argv: string[]): Args {
   const a: Args = { limit: 0, redo: false, concurrency: 8, dryRun: false, random: false, rollupOnly: false, db: settings.DB_PATH };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
-    if (t === '--limit') a.limit = intArg(argv[++i], '--limit');
+    // parseNonNegInt / parseRequiredString 对非法值/缺失值抛 ArgError，交由 main().catch 统一处理
+    if (t === '--limit') a.limit = parseNonNegInt(argv[++i], '--limit');
     else if (t === '--redo') a.redo = true;
-    else if (t === '--concurrency') a.concurrency = intArg(argv[++i], '--concurrency');
+    else if (t === '--concurrency') a.concurrency = parseNonNegInt(argv[++i], '--concurrency');
     else if (t === '--dry-run') a.dryRun = true;
     else if (t === '--random') a.random = true;
     else if (t === '--rollup-only') a.rollupOnly = true;
-    else if (t === '--db') a.db = argv[++i];
+    else if (t === '--db') a.db = parseRequiredString(argv[++i], '--db');
   }
   return a;
 }
@@ -345,18 +338,7 @@ function rollup(db: DB): number {
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const db = new Database(args.db) as DB;
-  db.pragma('journal_mode = WAL');
-  db.exec(`CREATE TABLE IF NOT EXISTS page_labels (
-    url_hash TEXT PRIMARY KEY, keep TEXT, qwl_layers TEXT, role TEXT, seed_value TEXT,
-    signal_domains TEXT, entity_name TEXT, confidence REAL, evidence TEXT,
-    model TEXT, labeled_at TEXT, raw_json TEXT);
-   CREATE INDEX IF NOT EXISTS idx_labels_keep ON page_labels(keep);
-   CREATE INDEX IF NOT EXISTS idx_labels_seed ON page_labels(seed_value);
-   CREATE TABLE IF NOT EXISTS domain_labels (
-    domain TEXT PRIMARY KEY, pages INTEGER, keep TEXT, qwl_layers TEXT, role TEXT,
-    seed_value TEXT, signal_domains TEXT, entity_names TEXT, avg_confidence REAL, updated_at TEXT);
-   CREATE INDEX IF NOT EXISTS idx_dlabels_keep ON domain_labels(keep);
-   CREATE INDEX IF NOT EXISTS idx_dlabels_seed ON domain_labels(seed_value);`);
+  applySchema(db); // page_labels/domain_labels 等 DDL 唯一来源 = schema.sql
 
   if (args.rollupOnly) {
     const n = rollup(db);
@@ -374,7 +356,7 @@ async function main(): Promise<void> {
                ORDER BY ${args.random ? 'RANDOM()' : 'p.fetched_at DESC'}${args.limit > 0 ? ' LIMIT ' + args.limit : ''}`;
   const rows = db.prepare(sql).all() as PageRow[];
 
-  console.log(pc.cyan(`[classify] 待分类 ${rows.length} 页 | 模型 ${MODEL_PRO} | LLM并发 ${concurrencyLevel()}${args.dryRun ? ' | DRY-RUN' : ''}`));
+  console.log(pc.cyan(`[classify] 待分类 ${rows.length} 页 | 模型 ${MODEL_PRO} | 并发 ${args.concurrency}${args.dryRun ? ' | DRY-RUN' : ''}`));
   if (!rows.length) { db.close(); return; }
 
   const upsert = db.prepare(
@@ -430,7 +412,7 @@ async function main(): Promise<void> {
     console.log(`  [${done}/${total}] ${pc.gray(label.keep)} 空页→borderline ${pc.dim(row.domain ?? '')}`);
   }
 
-  // 有实质正文的页：一次性交给全局限流器（避免此前分批的队头阻塞）。
+  // 有实质正文的页：按 --concurrency 限流并发（默认 8），避免 100 并发猛砸 pro。
   const results = await runConcurrent(
     liveRows.map((row) => async () => ({
       row,
@@ -439,6 +421,7 @@ async function main(): Promise<void> {
         return null;
       }),
     })),
+    args.concurrency,
   );
   for (const { row, label } of results) {
     done++;
@@ -462,6 +445,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((e) => {
-  console.error(pc.red(`致命错误: ${e.stack ?? e}`));
+  if (e instanceof ArgError) console.error(pc.red(e.message));
+  else console.error(pc.red(`致命错误: ${e.stack ?? e}`));
   process.exit(1);
 });

@@ -14,7 +14,7 @@ const AGENT_APPEND = `你的任务是：根据用户给的一段需求提示词�
 如需确认某个目标的存在/拼写/同类项，可调用 WebSearch（不必逐个验证，抽样即可）。最终结果通过结构化输出返回。`;
 
 /** structured output 的 JSON schema：强制 agent 返回 { keywords: string[] }。 */
-const KEYWORDS_SCHEMA = {
+const KEYWORDS_SCHEMA: Record<string, unknown> = {
   type: 'object',
   properties: {
     keywords: {
@@ -24,7 +24,7 @@ const KEYWORDS_SCHEMA = {
     },
   },
   required: ['keywords'],
-} as const;
+};
 
 /** 构造指向 DeepSeek 的 Anthropic 兼容环境变量（不污染全局 process.env）。 */
 function deepseekEnv(): Record<string, string | undefined> {
@@ -73,14 +73,14 @@ export async function agenticExpand(
       options: {
         model: 'deepseek-v4-pro[1m]',
         systemPrompt: { type: 'preset', preset: 'claude_code', append: AGENT_APPEND },
-        outputFormat: { type: 'json_schema', schema: KEYWORDS_SCHEMA } as never,
+        outputFormat: { type: 'json_schema', schema: KEYWORDS_SCHEMA },
         ...(opts.maxTurns ? { maxTurns: opts.maxTurns } : {}),
         maxBudgetUsd: settings.AGENT_MAX_BUDGET_USD,
         allowedTools,
         cwd: process.cwd(),
         env: deepseekEnv(),
-        permissionMode: 'bypassPermissions' as never,
-        settingSources: [] as never,
+        permissionMode: 'bypassPermissions',
+        settingSources: [],
       },
     });
     for await (const msg of conversation) {

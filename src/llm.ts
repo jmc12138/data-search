@@ -62,18 +62,17 @@ export function pro(): OpenAI {
 const concurrency = settings.LLM_CONCURRENCY > 0 ? settings.LLM_CONCURRENCY : 100;
 const limiter = pLimit(concurrency);
 
-/** 把一批异步任务按 LLM 并发上限调度执行。 */
-export function runConcurrent<T>(tasks: ReadonlyArray<() => Promise<T>>): Promise<T[]> {
-  return Promise.all(tasks.map((t) => limiter(t)));
-}
-
-/** 限流包住单个 LLM 调用任务。 */
-export function withLimit<T>(task: () => Promise<T>): Promise<T> {
-  return limiter(task);
-}
-
-export function concurrencyLevel(): number {
-  return concurrency;
+/**
+ * 把一批异步任务按并发上限调度执行。
+ * - 传 concurrency（>0）：用临时限流器，按该值限并发（如 classify 的 --concurrency）。
+ * - 不传 / <=0：走全局 limiter（默认 LLM_CONCURRENCY=100）。
+ */
+export function runConcurrent<T>(
+  tasks: ReadonlyArray<() => Promise<T>>,
+  concurrency?: number,
+): Promise<T[]> {
+  const lim = concurrency && concurrency > 0 ? pLimit(concurrency) : limiter;
+  return Promise.all(tasks.map((t) => lim(t)));
 }
 
 /* ---------------- JSON 安全解析（#11）---------------- */

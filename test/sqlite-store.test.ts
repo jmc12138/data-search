@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStore } from '../src/storage/sqlite-store.js';
 import { normalizeUrl, urlHash } from '../src/normalize.js';
+import { applySchema } from '../src/storage/schema.js';
 import type { Page } from '../src/models.js';
 
 function freshStore(): SqliteStore {
@@ -152,5 +153,50 @@ describe('SqliteStore.updateRenderedPage', () => {
     expect(s.pageStats().pages).toBe(0);
     s.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('schema 单一来源 (B1/B2/B3)', () => {
+  function tableNames(dbPath: string): string[] {
+    const raw = new Database(dbPath);
+    const rows = raw.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>;
+    raw.close();
+    return rows.map((r) => r.name);
+  }
+
+  it('applySchema 建出全部活表：pages/links/page_labels/domain_labels', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsschema-'));
+    const path = join(dir, 't.db');
+    const db = new Database(path);
+    applySchema(db);
+    db.close();
+    const names = tableNames(path);
+    for (const t of ['pages', 'links', 'page_labels', 'domain_labels']) {
+      expect(names, `缺少活表 ${t}`).toContain(t);
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('已删除的死表不再被建出（entities/key_targets/domain_stats/crawl_frontier/审计四表）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsschema2-'));
+    const path = join(dir, 't.db');
+    const db = new Database(path);
+    applySchema(db);
+    db.close();
+    const names = tableNames(path);
+    for (const t of ['entities', 'key_targets', 'domain_stats', 'crawl_frontier', 'runs', 'search_log', 'llm_calls', 'fetch_log']) {
+      expect(names, `死表 ${t} 不应存在`).not.toContain(t);
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('SqliteStore.init 与 applySchema 等价（同一份 schema.sql）', () => {
+    const dirA = mkdtempSync(join(tmpdir(), 'dsschemaA-'));
+    const dirB = mkdtempSync(join(tmpdir(), 'dsschemaB-'));
+    const sa = new SqliteStore(join(dirA, 'a.db')); sa.init(); sa.close();
+    const dbB = new Database(join(dirB, 'b.db')); applySchema(dbB); dbB.close();
+    expect(tableNames(join(dirA, 'a.db')).sort()).toEqual(tableNames(join(dirB, 'b.db')).sort());
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
   });
 });
