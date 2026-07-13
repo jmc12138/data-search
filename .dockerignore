@@ -1,0 +1,27 @@
+# 版本控制 / 本地配置（绝不进镜像）
+.git
+.gitignore
+.claude
+.env
+.env.local
+*.log
+
+# 依赖与构建产物（镜像内重新安装/构建）
+node_modules
+dist
+
+# 大体积产物（30GB 权重 + 6GB 训练 checkpoint + 数据/数据库）
+models
+training/runs
+data
+output
+*.db
+*.sqlite*
+*.pt
+*.safetensors
+*.gguf
+*.onnx
+
+# 杂项
+others
+.DS_Store
