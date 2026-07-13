@@ -18,3 +18,13 @@ test-kw.txt
 *.sqlite
 *.sqlite3
 *.csv
+
+# 模型权重 / 训练产物（体积巨大，不提交；权重走本地缓存或外部拉取）
+models/
+training/runs/
+__pycache__/
+*.pyc
+*.pt
+*.safetensors
+*.gguf
+*.onnx
