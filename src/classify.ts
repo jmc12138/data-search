@@ -3,22 +3,21 @@ import { z } from 'zod';
 import pc from 'picocolors';
 import { settings } from './config.js';
 import {
-  pro,
-  MODEL_PRO,
-  PRO_MAX_TOKENS,
+  labelModel,
   runConcurrent,
   parseJsonLoose,
   addUsage,
   tokenSnapshot,
   estimatedCostUsd,
+  type LabelModel,
 } from './llm.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
 
 /* ============================================================
- * 网页分类：deepseek-v4-pro 逐页出「器网链云」5-facet 结构化标签。
+ * 网页分类：逐页出「器网链云」5-facet 结构化标签。模型在 config.LABEL_PROVIDER 选（默认 glm-5.2，可 deepseek-pro），CLI --model 可临时覆盖。
  * 结果落 page_labels 表（schema.sql 已建）。
- * 用法：npm run classify -- [--limit N] [--redo] [--concurrency N] [--dry-run] [--db path]
+ * 用法：npm run classify -- [--limit N] [--redo] [--concurrency N] [--dry-run] [--model glm-5.2|deepseek-pro] [--db path]
  * ============================================================ */
 
 type DB = InstanceType<typeof Database>;
@@ -199,19 +198,13 @@ function emptyLabel(): Label {
   };
 }
 
-async function classifyOne(row: PageRow, links?: LinkInfo): Promise<Label | null> {
-  const client = pro();
-  const resp = await client.chat.completions.create({
-    model: MODEL_PRO,
-    max_tokens: PRO_MAX_TOKENS,
-    messages: [
-      { role: 'system', content: SYSTEM_PROMPT },
-      ...fewShot(),
-      { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', row.text ?? '', links) },
-    ],
-  });
-  addUsage('pro', resp.usage as Parameters<typeof addUsage>[1]);
-  const raw = resp.choices[0]?.message?.content ?? '';
+async function classifyOne(row: PageRow, LM: LabelModel, links?: LinkInfo): Promise<Label | null> {
+  const { text: raw, usage } = await LM.complete(
+    SYSTEM_PROMPT,
+    [...fewShot(), { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', row.text ?? '', links) }],
+    LM.maxTokens,
+  );
+  addUsage('pro', usage);
   if (!raw.trim()) return null;
   const parsed = LabelSchema.safeParse(parseJsonLoose(stripFences(raw)));
   if (!parsed.success) {
@@ -233,11 +226,13 @@ interface Args {
   dryRun: boolean;
   random: boolean;
   rollupOnly: boolean;
+  /** 打标签 provider 覆盖（空串=用 config.LABEL_PROVIDER）。可选: glm-5.2 | deepseek-pro */
+  model: string;
   db: string;
 }
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { limit: 0, redo: false, concurrency: 8, dryRun: false, random: false, rollupOnly: false, db: settings.DB_PATH };
+  const a: Args = { limit: 0, redo: false, concurrency: 8, dryRun: false, random: false, rollupOnly: false, model: '', db: settings.DB_PATH };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     // parseNonNegInt / parseRequiredString 对非法值/缺失值抛 ArgError，交由 main().catch 统一处理
@@ -247,6 +242,7 @@ function parseArgs(argv: string[]): Args {
     else if (t === '--dry-run') a.dryRun = true;
     else if (t === '--random') a.random = true;
     else if (t === '--rollup-only') a.rollupOnly = true;
+    else if (t === '--model') a.model = parseRequiredString(argv[++i], '--model');
     else if (t === '--db') a.db = parseRequiredString(argv[++i], '--db');
   }
   return a;
@@ -356,7 +352,8 @@ async function main(): Promise<void> {
                ORDER BY ${args.random ? 'RANDOM()' : 'p.fetched_at DESC'}${args.limit > 0 ? ' LIMIT ' + args.limit : ''}`;
   const rows = db.prepare(sql).all() as PageRow[];
 
-  console.log(pc.cyan(`[classify] 待分类 ${rows.length} 页 | 模型 ${MODEL_PRO} | 并发 ${args.concurrency}${args.dryRun ? ' | DRY-RUN' : ''}`));
+  const LM = labelModel(args.model);
+  console.log(pc.cyan(`[classify] 待分类 ${rows.length} 页 | 模型 ${LM.model} (${LM.provider}) | 并发 ${args.concurrency}${args.dryRun ? ' | DRY-RUN' : ''}`));
   if (!rows.length) { db.close(); return; }
 
   const upsert = db.prepare(
@@ -394,7 +391,7 @@ async function main(): Promise<void> {
       entity_name: label.entity_name,
       confidence: label.confidence,
       evidence: label.evidence,
-      model: MODEL_PRO,
+      model: LM.model,
       labeled_at: new Date().toISOString(),
       raw_json: JSON.stringify(label),
     });
@@ -416,7 +413,7 @@ async function main(): Promise<void> {
   const results = await runConcurrent(
     liveRows.map((row) => async () => ({
       row,
-      label: await classifyOne(row, loadLinks(row.url_hash)).catch((e) => {
+      label: await classifyOne(row, LM, loadLinks(row.url_hash)).catch((e) => {
         console.error(pc.red(`  ✗ ${row.domain}: ${e.message}`));
         return null;
       }),

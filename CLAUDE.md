@@ -100,6 +100,34 @@ Claude Code 内部用 claude-* 模型名时，DeepSeek 端会自动映射：
 
 DeepSeek 原生支持 Claude Code 的 Web Search 工具（模型判断需要搜索时自动调用，会产生额外 token 费用做搜索结果总结）。
 
+## 智谱 GLM（打标签默认模型）
+
+> 打标签（`classify`）默认走 智谱 GLM-5.2。**走 Anthropic 兼容端点**（不是 OpenAI `/paas/v4`）——因为智谱 **coding plan（编程订阅）** 覆盖该端点的 glm-5.2 调用，绕开按量计费余额（`/paas/v4` 直调 glm-5.2 会报 `1113 余额不足`，但 glm-4-flash 有免费额度）。国内直连无需代理。
+
+| 项 | 值 |
+|---|---|
+| Anthropic 端点 | `https://open.bigmodel.cn/api/anthropic/v1/messages`（Messages API 格式） |
+| OpenAI 端点（按量，参考） | `https://open.bigmodel.cn/api/paas/v4`（glm-5.2 需充值） |
+| model id | `glm-5.2` |
+| 认证 | `Authorization: Bearer <ZHIPU_API_KEY>` + `anthropic-version: 2023-06-01` |
+| 国内访问 | 直连（`.env` 的 `NO_PROXY` 已含 `open.bigmodel.cn`） |
+
+`.env` 关键项：
+```
+ZHIPU_API_KEY=xxx
+ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量，备用）
+```
+（Anthropic 端点 URL 是 `config.ZHIPU_ANTHROPIC_URL` 常量，不在 .env。）
+
+**选哪个模型打标签**：在 `src/config.ts` 改 `LABEL_PROVIDER`：
+- `'glm-5.2'`（默认）→ 智谱 GLM-5.2（Anthropic 端点）
+- `'deepseek-pro'` → DeepSeek v4-pro（OpenAI 端点）
+
+或 CLI 临时覆盖（不改 config）：`npm run classify -- --model glm-5.2` / `--model deepseek-pro`。
+`page_labels.model` 列会记录实际用的模型 id。
+
+> 注：`src/llm.ts` 的 `labelModel()` 返回统一的 `LabelModel.complete(system, messages, maxTokens)`，屏蔽 OpenAI/Anthropic 线路差异——`classifyOne` 只调 `complete()`。GLM 走 Anthropic Messages（`max_tokens=8192` 必填、429/5xx 指数退避重试），DeepSeek pro 走 OpenAI（`max_tokens=384000`）。token 计费仍按 'pro' 桶累计（成本估算为 DeepSeek 价，GLM 实际走订阅，仅供参考）。
+
 ## 验证命令
 
 ```bash

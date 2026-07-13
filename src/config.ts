@@ -8,10 +8,13 @@ import { z } from 'zod';
 const EnvSchema = z.object({
   DEEPSEEK_API_KEY: z.string().default(''),
   DEEPSEEK_BASE_URL: z.string().default('https://api.deepseek.com'),
+  // 智谱 GLM（OpenAI 兼容端点，国内直连）—— 打标签可选模型
+  ZHIPU_API_KEY: z.string().default(''),
+  ZHIPU_BASE_URL: z.string().default('https://open.bigmodel.cn/api/paas/v4'),
   SERPER_API_KEY: z.string().default(''),
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
-  NO_PROXY: z.string().default('localhost,127.0.0.1,api.deepseek.com'),
+  NO_PROXY: z.string().default('localhost,127.0.0.1,api.deepseek.com,open.bigmodel.cn'),
 });
 const env = EnvSchema.parse(process.env);
 
@@ -21,6 +24,13 @@ export const config = {
   DEEPSEEK_MODEL_FLASH: 'deepseek-v4-flash', // 批量网页分析（便宜）
   DEEPSEEK_MODEL_PRO: 'deepseek-v4-pro', // 关键词扩展 / agentic（强）
   DEEPSEEK_PRO_MAX_TOKENS: 384000, // v4-pro 推理模型 max_tokens（给足，否则 reasoning 吃光预算）
+
+  // ---- 智谱 GLM（走 Anthropic 兼容端点，coding plan 覆盖 glm-5.2，国内直连）----
+  ZHIPU_MODEL: 'glm-5.2', // 智谱 GLM-5.2
+  ZHIPU_ANTHROPIC_URL: 'https://open.bigmodel.cn/api/anthropic', // Anthropic Messages 端点（coding plan 走这条，绕开按量计费余额）
+  // 打标签（classify）用的模型 provider：'glm-5.2'（智谱，默认）| 'deepseek-pro'（DeepSeek v4-pro）
+  // CLI `classify --model <provider>` 可临时覆盖。
+  LABEL_PROVIDER: 'glm-5.2',
 
   // ---- Serper 检索 ----
   SERPER_CONCURRENCY: 5, // Serper 搜索并发（账户有 RPM 限，太高会 429）

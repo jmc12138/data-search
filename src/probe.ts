@@ -6,7 +6,7 @@
  *
  * 用法: npm run probe
  */
-import { flash, pro, initProxy, MODEL_FLASH, MODEL_PRO } from './llm.js';
+import { flash, pro, labelModel, initProxy, MODEL_FLASH, MODEL_PRO, MODEL_ZHIPU } from './llm.js';
 import { settings } from './config.js';
 
 type Result = { name: string; ok: boolean; detail: string };
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   console.log('--- Phase 0 连通性探针 ---');
   console.log(`代理: HTTPS_PROXY=${settings.HTTPS_PROXY || '(空, 直连)'}`);
   console.log(`NO_PROXY=${settings.NO_PROXY}`);
-  console.log(`模型: flash=${MODEL_FLASH}  pro=${MODEL_PRO}\n`);
+  console.log(`模型: flash=${MODEL_FLASH}  pro=${MODEL_PRO}  zhipu=${MODEL_ZHIPU}\n`);
 
   const results: Result[] = [];
 
@@ -68,6 +68,23 @@ async function main(): Promise<void> {
         const txt = msg?.content ?? '';
         const rc = msg?.reasoning_content ? String(msg.reasoning_content).slice(0, 40) : '';
         return `content=${JSON.stringify(txt)} reasoning=${rc ? JSON.stringify(rc) : '(无)'} in=${r.usage?.prompt_tokens} out=${r.usage?.completion_tokens}`;
+      }),
+    );
+  }
+
+  // ①' 智谱 GLM（Anthropic 兼容端点，coding plan 覆盖 glm-5.2，打标签默认模型）
+  if (!settings.ZHIPU_API_KEY) {
+    console.log('⚠️  ZHIPU_API_KEY 未设置（请在 .env 填入），跳过 智谱 GLM 验证\n');
+  } else {
+    results.push(
+      await check(`智谱 GLM (${MODEL_ZHIPU} @ anthropic)`, async () => {
+        const LM = labelModel('glm-5.2');
+        const { text, usage } = await LM.complete(
+          'You are a connectivity probe.',
+          [{ role: 'user', content: '只回复两个字符: OK' }],
+          64,
+        );
+        return `content=${JSON.stringify(text)} in=${usage.prompt_tokens} out=${usage.completion_tokens} cache=${usage.prompt_cache_hit_tokens ?? 0}`;
       }),
     );
   }
