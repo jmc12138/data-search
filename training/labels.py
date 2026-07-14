@@ -29,7 +29,8 @@ class LabelMap:
     def __init__(self, schema: dict):
         labels = schema["labels"]
         self.dims: dict[str, DimSpec] = {}
-        for dim in DIMS:
+        self.dimensions = DIMS
+        for dim in self.dimensions:
             spec = labels[dim]
             classes = tuple(spec["classes"])
             if classes != tuple(sorted(classes)):
@@ -70,7 +71,7 @@ class LabelMap:
 
     def _class_order_hash(self) -> str:
         digest = hashlib.sha1()
-        for dim in DIMS:
+        for dim in self.dimensions:
             digest.update(dim.encode())
             digest.update(str(self.dims[dim].nullable).encode())
             for value in self.dims[dim].classes:

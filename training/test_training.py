@@ -37,6 +37,22 @@ class TrainingPipelineTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 TrainConfig.from_json(path)
 
+    def test_config_loads_legacy_disagreement_weight(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "config.json")
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({
+                    "disagreement_weighting": "learned",
+                    "disagreement_initial_weight": 0.5,
+                    "disagreement_min_weight": 0.1,
+                    "disagreement_regularization": 1.0,
+                    "disagreement_weight_learning_rate": 0.05,
+                }, file)
+            self.assertEqual(
+                TrainConfig.from_json(path).disagreement_weight,
+                0.5,
+            )
+
     def test_jsonl_loader_does_not_split_unicode_line_separator(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "rows.jsonl")
@@ -66,6 +82,47 @@ class TrainingPipelineTest(unittest.TestCase):
         self.assertNotIn("discovery_type", per_head)
         self.assertIsNone(logits["asset_type"].grad)
 
+    def test_disagreement_weight_reduces_noisy_sample_loss(self):
+        base_logits = {
+            "is_asset": torch.tensor(
+                [[5.0, 0.0], [5.0, 0.0]],
+                requires_grad=True,
+            ),
+            "asset_type": torch.tensor(
+                [[1.0, 0.0], [1.0, 0.0]],
+                requires_grad=True,
+            ),
+            "is_discovery": torch.tensor(
+                [[5.0, 0.0], [5.0, 0.0]],
+                requires_grad=True,
+            ),
+            "discovery_type": torch.tensor(
+                [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                requires_grad=True,
+            ),
+            "role": torch.tensor(
+                [[5.0, 0.0], [5.0, 0.0]],
+                requires_grad=True,
+            ),
+        }
+        targets = {
+            "is_asset": torch.tensor([0, 1]),
+            "asset_type": torch.tensor([-100, -100]),
+            "is_discovery": torch.tensor([0, 1]),
+            "discovery_type": torch.tensor([-100, -100]),
+            "role": torch.tensor([0, 1]),
+        }
+        equal_loss, _ = hierarchical_loss(base_logits, targets)
+        weighted_loss, details = hierarchical_loss(
+            base_logits,
+            targets,
+            is_disagreement=torch.tensor([False, True]),
+            disagreement_weight=0.5,
+        )
+        weighted_loss.backward()
+        self.assertLess(float(weighted_loss), float(equal_loss))
+        self.assertNotIn("disagreement_weight", details)
+
     def test_metrics_mask_nullable_targets(self):
         predictions = {
             "is_asset": np.array([0, 1]),
@@ -84,6 +141,7 @@ class TrainingPipelineTest(unittest.TestCase):
         metrics = compute_metrics(predictions, targets)
         self.assertEqual(metrics["asset_type"]["support"], 1)
         self.assertEqual(metrics["summary"]["exact_match"], 1.0)
+
 
 
 if __name__ == "__main__":

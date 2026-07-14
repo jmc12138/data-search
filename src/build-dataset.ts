@@ -45,6 +45,7 @@ export interface FTRow {
   discovery_type: string | null;
   role: string | null;
   entity_name: string | null;
+  is_disagreement?: boolean;
   token_len: number | null; // 全文 bge-m3 真 token 数；降级模式为 null
   char_len: number; // 全文字符数
   overflow: boolean; // n_chunks > 1：需要 pooling
@@ -479,6 +480,7 @@ interface RawRow {
   discovery_type: string | null;
   role: string | null;
   entity_name: string | null;
+  is_disagreement?: number | null;
 }
 
 interface PairedRawRow {
@@ -550,6 +552,7 @@ async function main(): Promise<void> {
   const db = new Database(args.db, { readonly: true }) as DB;
   db.function('normalize_entity_name', { deterministic: true }, normalizeEntityName);
   const limitSql = args.limit > 0 ? `LIMIT ${args.limit}` : '';
+  const comparisonProvider = args.provider === 'deepseek-with-disagreement';
   const raw = args.provider === 'consensus'
     ? db.prepare(
       `SELECT p.url_hash, p.domain, p.title, p.text, 'consensus' AS provider,
@@ -567,6 +570,27 @@ async function main(): Promise<void> {
          AND p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= 80
        ORDER BY p.url_hash ${limitSql}`,
     ).all() as RawRow[]
+    : comparisonProvider
+      ? db.prepare(
+        `SELECT p.url_hash, p.domain, p.title, p.text,
+                'deepseek-with-disagreement' AS provider,
+                d.is_asset, d.asset_type, d.is_discovery, d.discovery_type,
+                d.role, d.entity_name,
+                CASE
+                  WHEN g.url_hash IS NOT NULL
+                   AND g.is_asset=d.is_asset
+                   AND COALESCE(g.asset_type, '')=COALESCE(d.asset_type, '')
+                   AND g.is_discovery=d.is_discovery
+                   AND COALESCE(g.discovery_type, '')=COALESCE(d.discovery_type, '')
+                   AND COALESCE(g.role, '')=COALESCE(d.role, '')
+                  THEN 0 ELSE 1
+                END AS is_disagreement
+         FROM pages p
+         JOIN page_labels d ON d.url_hash=p.url_hash AND d.provider='deepseek-pro'
+         LEFT JOIN page_labels g ON g.url_hash=p.url_hash AND g.provider='glm-5.2'
+         WHERE p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= 80
+         ORDER BY p.url_hash ${limitSql}`,
+      ).all() as RawRow[]
     : db.prepare(
       `SELECT p.url_hash, p.domain, p.title, p.text, l.provider,
               l.is_asset, l.asset_type, l.is_discovery, l.discovery_type, l.role, l.entity_name
@@ -655,6 +679,9 @@ async function main(): Promise<void> {
       discovery_type: r.discovery_type,
       role: r.role && r.role.trim() ? r.role.trim() : null,
       entity_name: r.entity_name && r.entity_name.trim() ? r.entity_name.trim() : null,
+      ...(typeof r.is_disagreement === 'number'
+        ? { is_disagreement: Boolean(r.is_disagreement) }
+        : {}),
       token_len: tokenLen,
       char_len: text.length,
       overflow: chunks.length > 1,
@@ -671,7 +698,7 @@ async function main(): Promise<void> {
 
   const schema = buildSchema(rows, meta);
   const labelKey = (r: FTRow) =>
-    `${r.is_asset}:${r.asset_type ?? 'null'}:${r.is_discovery}:${r.discovery_type ?? 'null'}:${r.role ?? 'null'}`;
+    `${r.is_disagreement ?? 'untracked'}:${r.is_asset}:${r.asset_type ?? 'null'}:${r.is_discovery}:${r.discovery_type ?? 'null'}:${r.role ?? 'null'}`;
   const { train, val } = groupedStratifiedSplit(
     rows,
     (r) => r.domain || r.id,
@@ -686,6 +713,12 @@ async function main(): Promise<void> {
   writeJsonl('all.jsonl', rows);
   writeJsonl('train.jsonl', train);
   writeJsonl('val.jsonl', val);
+  if (comparisonProvider) {
+    writeJsonl('train_consensus.jsonl', train.filter((row) => row.is_disagreement === false));
+    writeJsonl('train_disagreement.jsonl', train.filter((row) => row.is_disagreement === true));
+    writeJsonl('val_consensus.jsonl', val.filter((row) => row.is_disagreement === false));
+    writeJsonl('val_disagreement.jsonl', val.filter((row) => row.is_disagreement === true));
+  }
   if (args.provider === 'consensus') writeJsonl('disagreements.jsonl', disagreements);
   writeFileSync(join(args.out, 'label2id.json'), JSON.stringify(schema, null, 2) + '\n', 'utf8');
 
@@ -724,7 +757,17 @@ async function main(): Promise<void> {
       overlap_domains: [...new Set(train.map((r) => r.domain || r.id))]
         .filter((domain) => new Set(val.map((r) => r.domain || r.id)).has(domain)).length,
     },
-    counts: { all: rows.length, train: train.length, val: val.length },
+    counts: {
+      all: rows.length,
+      train: train.length,
+      val: val.length,
+      ...(comparisonProvider ? {
+        train_consensus: train.filter((row) => row.is_disagreement === false).length,
+        train_disagreement: train.filter((row) => row.is_disagreement === true).length,
+        val_consensus: val.filter((row) => row.is_disagreement === false).length,
+        val_disagreement: val.filter((row) => row.is_disagreement === true).length,
+      } : {}),
+    },
     disagreements: disagreements.length,
     chunks: {
       n_chunks_dist: nchunkDist,
@@ -739,6 +782,14 @@ async function main(): Promise<void> {
       is_discovery: { classes: schema.labels.is_discovery.classes, dist_all: distOf(rows, 'is_discovery') },
       discovery_type: { classes: schema.labels.discovery_type.classes, dist_all: distOf(rows, 'discovery_type') },
       role: { classes: schema.labels.role.classes, dist_all: distOf(rows, 'role') },
+      ...(comparisonProvider ? {
+        is_disagreement: {
+          classes: ['false', 'true'],
+          dist_all: distOf(rows, 'is_disagreement'),
+          dist_train: distOf(train, 'is_disagreement'),
+          dist_val: distOf(val, 'is_disagreement'),
+        },
+      } : {}),
     },
   };
   writeFileSync(join(args.out, 'stats.json'), JSON.stringify(stats, null, 2) + '\n', 'utf8');
@@ -748,7 +799,7 @@ async function main(): Promise<void> {
   console.log(pc.dim(`  n_chunks 分布: ${JSON.stringify(stats.chunks.n_chunks_dist)}`));
   console.log(pc.dim(`  is_asset 分布(all): ${JSON.stringify(stats.labels.is_asset.dist_all)}`));
   console.log(pc.dim(`  类目数: is_asset ${schema.labels.is_asset.classes.length} / asset_type ${schema.labels.asset_type.classes.length} / is_discovery ${schema.labels.is_discovery.classes.length} / discovery_type ${schema.labels.discovery_type.classes.length} / role ${schema.labels.role.classes.length}`));
-  console.log(pc.dim(`  产物: all.jsonl train.jsonl val.jsonl${args.provider === 'consensus' ? ' disagreements.jsonl' : ''} label2id.json stats.json README.md`));
+  console.log(pc.dim(`  产物: all.jsonl train.jsonl val.jsonl${comparisonProvider ? ' train_consensus.jsonl train_disagreement.jsonl val_consensus.jsonl val_disagreement.jsonl' : ''}${args.provider === 'consensus' ? ' disagreements.jsonl' : ''} label2id.json stats.json README.md`));
 }
 
 function datasetReadme(stats: any, schema: LabelSchema): string {

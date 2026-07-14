@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 
 from config import TrainConfig, seed_everything, set_hf_env
@@ -49,12 +50,12 @@ def apply_overrides(cfg: TrainConfig, args: argparse.Namespace) -> TrainConfig:
 
 def class_weights(dataset, label_map, strategy: str):
     import torch
-    from labels import DIMS, NULL_VALUE
+    from labels import NULL_VALUE
 
     if strategy == "none":
         return None
     result = {}
-    for dim in DIMS:
+    for dim in label_map.dimensions:
         counts = torch.zeros(label_map.dims[dim].n, dtype=torch.float)
         for sample in dataset.samples:
             target = sample["targets"][dim]
@@ -68,27 +69,25 @@ def class_weights(dataset, label_map, strategy: str):
     return result
 
 
-def evaluate(model, loader, accelerator):
+def evaluate(model, loader, accelerator, dimensions):
     import numpy as np
     import torch
-    from labels import DIMS
     from metrics import compute_metrics
 
     model.eval()
-    predictions = {dim: [] for dim in DIMS}
-    targets = {dim: [] for dim in DIMS}
+    predictions = {dim: [] for dim in dimensions}
+    targets = {dim: [] for dim in dimensions}
     losses = []
     with torch.no_grad():
         for batch in loader:
             logits = model(
-                batch["input_ids"],
-                batch["attention_mask"],
-                batch["chunk_counts"],
+                batch["input_ids"].to(accelerator.device),
+                batch["attention_mask"].to(accelerator.device),
+                batch["chunk_counts"].to(accelerator.device),
             )
-            for dim in DIMS:
-                pred, truth = accelerator.gather_for_metrics(
-                    (logits[dim].argmax(-1), batch["targets"][dim])
-                )
+            for dim in dimensions:
+                pred = logits[dim].argmax(-1)
+                truth = batch["targets"][dim]
                 predictions[dim].append(pred.cpu().numpy())
                 targets[dim].append(truth.cpu().numpy())
     merged_predictions = {dim: np.concatenate(values) for dim, values in predictions.items()}
@@ -130,6 +129,7 @@ def main() -> None:
 
     import torch
     from accelerate import Accelerator
+    from accelerate.utils import DistributedDataParallelKwargs
     from peft import LoraConfig, TaskType, get_peft_model
     from torch.optim import AdamW
     from torch.utils.data import DataLoader
@@ -142,6 +142,9 @@ def main() -> None:
     accelerator = Accelerator(
         mixed_precision=cfg.precision,
         gradient_accumulation_steps=cfg.grad_accum_steps,
+        kwargs_handlers=[
+            DistributedDataParallelKwargs(find_unused_parameters=True),
+        ],
     )
     label_map = load_label2id(cfg.label2id)
     tokenizer = AutoTokenizer.from_pretrained(
@@ -228,8 +231,8 @@ def main() -> None:
     )
     weights = class_weights(train_data, label_map, cfg.class_weights)
 
-    model, optimizer, train_loader, val_loader, scheduler = accelerator.prepare(
-        model, optimizer, train_loader, val_loader, scheduler
+    model, optimizer, train_loader, scheduler = accelerator.prepare(
+        model, optimizer, train_loader, scheduler
     )
     if weights:
         weights = {dim: value.to(accelerator.device) for dim, value in weights.items()}
@@ -237,7 +240,9 @@ def main() -> None:
     best_score = -1.0
     stale_epochs = 0
     history = []
+    training_started = time.perf_counter()
     for epoch in range(cfg.epochs):
+        epoch_started = time.perf_counter()
         train_sampler.set_epoch(epoch)
         model.train()
         running_loss = 0.0
@@ -249,7 +254,13 @@ def main() -> None:
                     batch["attention_mask"],
                     batch["chunk_counts"],
                 )
-                loss, _ = hierarchical_loss(logits, batch["targets"], weights)
+                loss, _ = hierarchical_loss(
+                    logits,
+                    batch["targets"],
+                    weights,
+                    batch["is_disagreement"],
+                    cfg.disagreement_weight,
+                )
                 accelerator.backward(loss)
                 if accelerator.sync_gradients:
                     accelerator.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
@@ -258,12 +269,18 @@ def main() -> None:
                 optimizer.zero_grad()
             running_loss += float(loss.detach())
 
-        metrics, _ = evaluate(model, val_loader, accelerator)
+        metrics, _ = evaluate(
+            model,
+            val_loader,
+            accelerator,
+            label_map.dimensions,
+        )
         score = metrics["summary"]["macro_f1_mean"]
         epoch_result = {
             "epoch": epoch + 1,
             "train_loss": running_loss / max(1, len(train_loader)),
             "validation": metrics,
+            "epoch_seconds": round(time.perf_counter() - epoch_started, 2),
         }
         history.append(epoch_result)
         accelerator.print(
@@ -301,6 +318,10 @@ def main() -> None:
                 "max_cuda_memory_mib": round(max_memory_mib, 2),
                 "train_samples": len(train_data),
                 "val_samples": len(val_data),
+                "elapsed_seconds": round(
+                    time.perf_counter() - training_started,
+                    2,
+                ),
             }, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )

@@ -9,9 +9,9 @@ import torch
 from torch.utils.data import Dataset, Sampler
 
 try:
-    from .labels import DIMS, LabelMap
+    from .labels import LabelMap
 except ImportError:
-    from labels import DIMS, LabelMap
+    from labels import LabelMap
 
 
 def load_jsonl(path: str) -> list[dict]:
@@ -43,6 +43,7 @@ class PageDataset(Dataset):
         rows = load_jsonl(path)
         if limit:
             rows = rows[:limit]
+        self.dimensions = labels.dimensions
         self.samples = []
         for row in rows:
             raw_chunks = [chunk for chunk in row.get("chunks", []) if chunk and chunk.strip()]
@@ -61,12 +62,16 @@ class PageDataset(Dataset):
             encoded = [chunk for chunk in encoded if len(chunk) >= 2]
             if not encoded:
                 continue
-            targets = {dim: labels.encode(dim, row.get(dim)) for dim in DIMS}
+            targets = {
+                dim: labels.encode(dim, row.get(dim))
+                for dim in self.dimensions
+            }
             self.samples.append({
                 "id": row.get("id", ""),
                 "domain": row.get("domain", ""),
                 "chunks": encoded,
                 "targets": targets,
+                "is_disagreement": bool(row.get("is_disagreement", False)),
             })
 
     def __len__(self) -> int:
@@ -167,8 +172,12 @@ class PageCollator:
                     [sample["targets"][dim] for sample in samples],
                     dtype=torch.long,
                 )
-                for dim in DIMS
+                for dim in samples[0]["targets"]
             },
+            "is_disagreement": torch.tensor(
+                [sample["is_disagreement"] for sample in samples],
+                dtype=torch.bool,
+            ),
             "ids": [sample["id"] for sample in samples],
             "domains": [sample["domain"] for sample in samples],
         }

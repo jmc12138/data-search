@@ -80,7 +80,7 @@ def predict_text(text: str, runtime) -> dict:
 
     from chunker import chunk_text
     from data import PageCollator, select_chunks
-    from labels import DIMS, normalize_prediction
+    from labels import normalize_prediction
 
     cfg, label_map, tokenizer, model, device = runtime
     chunks = chunk_text(text, tokenizer, budget=max(1, cfg.max_seq_len - 192))
@@ -98,7 +98,7 @@ def predict_text(text: str, runtime) -> dict:
         "id": "",
         "domain": "",
         "chunks": encoded,
-        "targets": {dim: 0 for dim in DIMS},
+        "targets": {dim: 0 for dim in label_map.dimensions},
     }
     batch = PageCollator(tokenizer.pad_token_id)([sample])
     with torch.no_grad():
@@ -109,7 +109,7 @@ def predict_text(text: str, runtime) -> dict:
         )
     prediction = {
         dim: label_map.decode(dim, int(logits[dim].argmax(-1).item()))
-        for dim in DIMS
+        for dim in label_map.dimensions
     }
     return normalize_prediction(prediction)
 

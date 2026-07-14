@@ -7,9 +7,9 @@ import torch.nn.functional as F
 from transformers import AutoModel
 
 try:
-    from .labels import DIMS, NULL_VALUE
+    from .labels import NULL_VALUE
 except ImportError:
-    from labels import DIMS, NULL_VALUE
+    from labels import NULL_VALUE
 
 
 class MlpHead(nn.Module):
@@ -61,7 +61,6 @@ class HierarchicalPageClassifier(nn.Module):
             "discovery_type": MlpHead(hidden_size + num_classes["is_discovery"], head_hidden, num_classes["discovery_type"], dropout),
             "role": MlpHead(hidden_size, head_hidden, num_classes["role"], dropout),
         })
-
     def freeze_encoder(self) -> None:
         for parameter in self.encoder.parameters():
             parameter.requires_grad = False
@@ -116,33 +115,47 @@ class HierarchicalPageClassifier(nn.Module):
             [document, torch.softmax(is_discovery.detach(), dim=-1)],
             dim=-1,
         )
-        return {
+        logits = {
             "is_asset": is_asset,
             "asset_type": self.heads["asset_type"](asset_context),
             "is_discovery": is_discovery,
             "discovery_type": self.heads["discovery_type"](discovery_context),
             "role": self.heads["role"](document),
         }
+        return logits
 
 
 def hierarchical_loss(
     logits: dict[str, torch.Tensor],
     targets: dict[str, torch.Tensor],
     class_weights: dict[str, torch.Tensor] | None = None,
+    is_disagreement: torch.Tensor | None = None,
+    disagreement_weight: float = 1.0,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     losses = {}
     total = logits["is_asset"].new_zeros(())
-    for dim in DIMS:
+    for dim in targets:
         target = targets[dim]
         if dim in {"asset_type", "discovery_type", "role"} and not (target != NULL_VALUE).any():
             continue
         weight = class_weights.get(dim) if class_weights else None
-        loss = F.cross_entropy(
+        per_sample = F.cross_entropy(
             logits[dim],
             target,
             weight=weight,
             ignore_index=NULL_VALUE,
+            reduction="none",
         )
+        valid = target != NULL_VALUE
+        if is_disagreement is not None and disagreement_weight < 1:
+            sample_weight = torch.where(
+                is_disagreement.bool(),
+                per_sample.new_tensor(disagreement_weight),
+                per_sample.new_ones(()),
+            )
+            loss = (per_sample[valid] * sample_weight[valid]).sum() / valid.sum()
+        else:
+            loss = per_sample[valid].mean()
         losses[dim] = float(loss.detach().cpu())
         total = total + loss
     return total, losses

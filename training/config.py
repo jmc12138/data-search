@@ -41,6 +41,7 @@ class TrainConfig:
     head_dropout: float = 0.2
     class_weights: str = "inverse_sqrt"
     early_stopping_patience: int = 4
+    disagreement_weight: float = 1.0
 
     lora_r: int = 16
     lora_alpha: int = 32
@@ -56,6 +57,17 @@ class TrainConfig:
     @classmethod
     def from_json(cls, path: str) -> "TrainConfig":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        legacy_weighting = raw.pop("disagreement_weighting", None)
+        legacy_initial_weight = raw.pop("disagreement_initial_weight", 0.5)
+        raw.pop("disagreement_min_weight", None)
+        raw.pop("disagreement_regularization", None)
+        raw.pop("disagreement_weight_learning_rate", None)
+        if "disagreement_weight" not in raw:
+            raw["disagreement_weight"] = (
+                legacy_initial_weight
+                if legacy_weighting == "learned"
+                else 1.0
+            )
         allowed = {field.name for field in fields(cls)}
         unknown = sorted(set(raw) - allowed)
         if unknown:
@@ -79,6 +91,8 @@ class TrainConfig:
             raise ValueError("chunk_pooling 必须是 mean 或 attention")
         if self.class_weights not in {"none", "inverse", "inverse_sqrt"}:
             raise ValueError("class_weights 必须是 none、inverse 或 inverse_sqrt")
+        if not 0 < self.disagreement_weight <= 1:
+            raise ValueError("disagreement_weight 必须大于 0 且不超过 1")
         positive_values = {
             "epochs": self.epochs,
             "grad_accum_steps": self.grad_accum_steps,
