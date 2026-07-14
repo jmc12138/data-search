@@ -12,6 +12,28 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export function applySchema(db: InstanceType<typeof Database>): void {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
+  migrateLegacyLabels(db);
   const schema = readFileSync(join(HERE, 'schema.sql'), 'utf8');
   db.exec(schema);
+}
+
+function tableColumns(db: InstanceType<typeof Database>, table: string): Set<string> {
+  const rows = db.pragma(`table_info(${table})`) as Array<{ name: string }>;
+  return new Set(rows.map((row) => row.name));
+}
+
+function migrateTable(
+  db: InstanceType<typeof Database>,
+  table: 'page_labels' | 'domain_labels',
+  requiredColumn: string,
+): void {
+  const columns = tableColumns(db, table);
+  if (columns.size === 0 || columns.has(requiredColumn)) return;
+  const backup = `${table}_legacy_5facet_${Date.now()}`;
+  db.exec(`ALTER TABLE ${table} RENAME TO ${backup}`);
+}
+
+function migrateLegacyLabels(db: InstanceType<typeof Database>): void {
+  migrateTable(db, 'page_labels', 'is_asset');
+  migrateTable(db, 'domain_labels', 'is_asset');
 }

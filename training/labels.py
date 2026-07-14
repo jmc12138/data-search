@@ -1,29 +1,24 @@
-"""label2id.json 加载 + 类目↔id 编解码 + 类目顺序不变量。
-
-⚠️ 关键：classes 是**排序后**的数组，id = 下标。绝不能硬编码 src/classify.ts 里的
-const 顺序。例：qwl_layers 在 label2id.json 里是 ['云','器','网','链']（Unicode 排序），
-不是 classify.ts 里的 ['器','网','链','云']。硬编码会把每个标签的 id 都搞错。
-"""
+"""五维层级标签 schema、编码和推理解码。"""
 from __future__ import annotations
-import json
+
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
-# 维度顺序（固定）。build-dataset.ts 的 label2id.json labels 块就是这 5 个。
-DIMS = ("keep", "qwl_layers", "role", "seed_value", "signal_domains")
-SINGLE = ("keep", "role", "seed_value")        # 单标签 → CrossEntropy
-MULTI = ("qwl_layers", "signal_domains")        # 多标签 → BCE multi-hot
-# role 为 null 时 target 用这个哨兵值；CE 的 ignore_index=-100 正好跳过它。
-# null **不是**一个类（role.classes 里只有 9 个真实角色字符串）。
-ROLE_NULL = -100
+
+DIMS = ("is_asset", "asset_type", "is_discovery", "discovery_type", "role")
+PARENT_HEAD = {
+    "asset_type": "is_asset",
+    "discovery_type": "is_discovery",
+}
+NULL_VALUE = -100
 
 
-@dataclass
+@dataclass(frozen=True)
 class DimSpec:
-    type: str               # 'single' | 'multi'
-    classes: list[str]      # 已排序；id = 下标
-    nullable: bool = False  # 仅 role
+    classes: tuple[str, ...]
+    nullable: bool
 
     @property
     def n(self) -> int:
@@ -31,75 +26,67 @@ class DimSpec:
 
 
 class LabelMap:
-    """label2id.json 的内存表示 + 编解码工具。"""
-
     def __init__(self, schema: dict):
         labels = schema["labels"]
         self.dims: dict[str, DimSpec] = {}
-        for d in DIMS:
-            spec = labels[d]
-            self.dims[d] = DimSpec(
-                type=spec["type"],
-                classes=list(spec["classes"]),
-                nullable=bool(spec.get("nullable", False)),
-            )
-        # 不变量：classes 必须排序（与 build-dataset 的 [...set].sort() 一致）。
-        # CJK/ASCII 都是 BMP 字符，Python codepoint 排序 == JS UTF-16 排序。
-        for d, spec in self.dims.items():
-            assert spec.classes == sorted(spec.classes), (
-                f"[{d}] classes 未排序，label2id 契约被破坏：{spec.classes}"
-            )
-        self._hash = self._compute_hash()
+        for dim in DIMS:
+            spec = labels[dim]
+            classes = tuple(spec["classes"])
+            if classes != tuple(sorted(classes)):
+                raise ValueError(f"{dim} classes 必须排序: {classes}")
+            self.dims[dim] = DimSpec(classes=classes, nullable=bool(spec.get("nullable", False)))
+        self.class_order_hash = self._class_order_hash()
 
-    # ---- 编码（训练侧：原始标签 → tensor target）----
-    def encode_single(self, dim: str, value) -> int:
+    def encode(self, dim: str, value) -> int:
+        spec = self.dims[dim]
         if value is None:
-            assert self.dims[dim].nullable, f"[{dim}] 不可为空，却收到 None"
-            return ROLE_NULL
-        return self.dims[dim].classes.index(value)
+            if not spec.nullable:
+                raise ValueError(f"{dim} 不允许 null")
+            return NULL_VALUE
+        normalized = ("true" if value else "false") if isinstance(value, bool) else str(value)
+        try:
+            return spec.classes.index(normalized)
+        except ValueError as exc:
+            raise ValueError(f"{dim} 非法标签: {value}") from exc
 
-    def encode_multi(self, dim: str, values) -> list[int]:
-        s = set(values or [])
-        return [1 if c in s else 0 for c in self.dims[dim].classes]
-
-    # ---- 解码（推理侧：logits → 标签字符串）----
-    def decode_single(self, dim: str, idx) -> str | None:
-        if idx == ROLE_NULL:
-            return None
-        return self.dims[dim].classes[idx]
-
-    def decode_multi(self, dim: str, multihot, threshold: float = 0.5) -> list[str]:
-        return [c for c, b in zip(self.dims[dim].classes, multihot) if b >= threshold]
+    def decode(self, dim: str, index: int):
+        value = self.dims[dim].classes[index]
+        return value == "true" if dim in {"is_asset", "is_discovery"} else value
 
     def num_classes(self) -> dict[str, int]:
-        return {d: s.n for d, s in self.dims.items()}
-
-    # ---- 类目顺序 hash（存到 run config，predict 时再断言，防止数据集重新生成后错位）----
-    def _compute_hash(self) -> str:
-        h = hashlib.sha1()
-        for d in DIMS:
-            s = self.dims[d]
-            h.update(d.encode())
-            h.update(s.type.encode())
-            h.update(str(s.nullable).encode())
-            for c in s.classes:
-                h.update(c.encode())
-                h.update(b"\x00")
-        return h.hexdigest()[:16]
-
-    @property
-    def class_order_hash(self) -> str:
-        return self._hash
+        return {dim: spec.n for dim, spec in self.dims.items()}
 
     def to_schema(self) -> dict:
-        """还原成 label2id.json 的 schema 形状（存到 run 目录，让 predict 自包含）。"""
         return {
             "labels": {
-                d: {"type": s.type, "nullable": s.nullable, "classes": s.classes}
-                for d, s in self.dims.items()
+                dim: {
+                    "type": "single",
+                    "nullable": spec.nullable,
+                    "classes": list(spec.classes),
+                }
+                for dim, spec in self.dims.items()
             }
         }
 
+    def _class_order_hash(self) -> str:
+        digest = hashlib.sha1()
+        for dim in DIMS:
+            digest.update(dim.encode())
+            digest.update(str(self.dims[dim].nullable).encode())
+            for value in self.dims[dim].classes:
+                digest.update(value.encode())
+                digest.update(b"\0")
+        return digest.hexdigest()[:16]
 
-def load_label2id(path) -> LabelMap:
+
+def load_label2id(path: str) -> LabelMap:
     return LabelMap(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def normalize_prediction(prediction: dict) -> dict:
+    result = dict(prediction)
+    if result.get("is_asset") is False:
+        result["asset_type"] = None
+    if result.get("is_discovery") is False:
+        result["discovery_type"] = None
+    return result

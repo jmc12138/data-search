@@ -1,4 +1,3 @@
-import OpenAI from 'openai';
 import { setGlobalDispatcher, EnvHttpProxyAgent, Agent, fetch as undiciFetch } from 'undici';
 import pLimit from 'p-limit';
 import { jsonrepair } from 'jsonrepair';
@@ -6,8 +5,8 @@ import { settings } from './config.js';
 
 /**
  * 全局代理初始化：EnvHttpProxyAgent 自动读取 HTTP_PROXY / HTTPS_PROXY / NO_PROXY
- * （dotenv 已把 .env 注入 process.env）。fetch 与 openai SDK 都遵循代理配置，
- * 且 NO_PROXY（默认含 api.deepseek.com）会绕过代理直连。
+ * （dotenv 已把 .env 注入 process.env）。fetch 遵循代理配置，且 NO_PROXY
+ * （默认含 api.deepseek.com）会绕过代理直连。
  */
 let proxyReady = false;
 export function initProxy(): void {
@@ -25,46 +24,14 @@ export const MODEL_PRO = settings.DEEPSEEK_MODEL_PRO;
 export const PRO_MAX_TOKENS = settings.DEEPSEEK_PRO_MAX_TOKENS;
 export const MODEL_ZHIPU = settings.ZHIPU_MODEL;
 
-/* ---------------- 双模型客户端（高重试，扛 100 并发下的 429）---------------- */
-
-let _flash: OpenAI | null = null;
-let _pro: OpenAI | null = null;
-
-/** 批量网页分析用（便宜、1M 上下文）。 */
-export function flash(): OpenAI {
-  initProxy();
-  if (!_flash) {
-    _flash = new OpenAI({
-      apiKey: settings.DEEPSEEK_API_KEY,
-      baseURL: settings.DEEPSEEK_BASE_URL,
-      maxRetries: 10, // 429/5xx 自动指数退避（SDK 遵循 retry-after）
-      timeout: 120_000,
-    });
-  }
-  return _flash;
-}
-
-/** agentic 搜索 / 意图解析用（更强、更贵）。 */
-export function pro(): OpenAI {
-  initProxy();
-  if (!_pro) {
-    _pro = new OpenAI({
-      apiKey: settings.DEEPSEEK_API_KEY,
-      baseURL: settings.DEEPSEEK_BASE_URL,
-      maxRetries: 10,
-      timeout: 300_000, // pro 推理慢，给足超时
-    });
-  }
-  return _pro;
-}
-
 /* ---------------- 打标签模型统一接口（屏蔽 DeepSeek / 智谱 线路差异）---------------- */
-/* 智谱走 Anthropic 兼容端点（coding plan 覆盖 glm-5.2，绕开按量计费余额检查）：
- *   POST {ZHIPU_ANTHROPIC_URL}/v1/messages   Authorization: Bearer <key>   Messages 格式
- * DeepSeek 走 OpenAI 兼容端点 /chat/completions。两者由 LabelModel.complete() 统一。 */
+/* 两个 provider 都走各自官方 Anthropic Messages 端点：
+ *   POST {baseURL}/v1/messages   x-api-key: <key>
+ * 两者由 LabelModel.complete() 统一。 */
 
 /** 打标签 provider：'deepseek-pro'（DeepSeek v4-pro）| 'glm-5.2'（智谱，Anthropic 端点）。 */
 export type LabelProvider = 'deepseek-pro' | 'glm-5.2';
+export const LABEL_PROVIDER_NAMES: readonly LabelProvider[] = ['glm-5.2', 'deepseek-pro'];
 export interface ChatMsg { role: 'user' | 'assistant'; content: string }
 export interface ChatUsage {
   prompt_tokens?: number;
@@ -75,18 +42,18 @@ export interface ChatUsage {
 export interface LabelModel {
   provider: LabelProvider;
   model: string;
-  /** 调用：system + 多轮消息 → {text, usage}。屏蔽 OpenAI/Anthropic 线路差异。 */
+  /** 调用：system + 多轮消息 → {text, usage}。 */
   complete: (system: string, messages: ChatMsg[], maxTokens?: number) => Promise<{ text: string; usage: ChatUsage }>;
-  /** max_tokens：DeepSeek pro=384000（推理预算），GLM=8192（Anthropic 端点必填）。 */
+  /** provider 的 max_tokens 上限。 */
   maxTokens?: number;
 }
 
 /**
- * 智谱专用 undici Agent：限制物理连接数 + keep-alive 复用。逻辑高并发时请求在少数
+ * 打标签专用 undici Agent：限制物理连接数 + keep-alive 复用。逻辑高并发时请求在少数
  * 持久连接上排队，而非每次新建 TCP（直接用全局 fetch 在并发>5 时会 UND_ERR_CONNECT_TIMEOUT）。
- * 智谱国内直连，此 Agent 不走代理。
+ * 两个 API 均按 NO_PROXY 直连，此 Agent 不受网页抓取 proxychains 配置影响。
  */
-const zhipuDispatcher = new Agent({
+const labelDispatcher = new Agent({
   connections: 6,
   connectTimeout: 30_000,
   keepAliveTimeout: 60_000,
@@ -95,25 +62,59 @@ const zhipuDispatcher = new Agent({
   headersTimeout: 300_000,
 });
 
-/** 智谱 Anthropic 端点调用（429/5xx 指数退避重试，扛批量）。 */
-async function zhipuAnthropicMessages(
+export function anthropicMessagesUrl(baseUrl: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/v1/messages`;
+}
+
+export function anthropicHeaders(apiKey: string): Record<string, string> {
+  return {
+    'x-api-key': apiKey,
+    'anthropic-version': '2023-06-01',
+    'content-type': 'application/json',
+  };
+}
+
+export function sanitizeUnicode(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = input.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input.slice(i, i + 2);
+        i++;
+      } else {
+        out += '\ufffd';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\ufffd';
+    } else {
+      out += input[i];
+    }
+  }
+  return out;
+}
+
+class NonRetryableProviderError extends Error {}
+
+/** Anthropic Messages 端点调用（429/5xx 指数退避重试，扛批量）。 */
+async function anthropicMessages(
+  providerName: string,
+  baseUrl: string,
+  apiKey: string,
   system: string,
   messages: ChatMsg[],
   model: string,
   maxTokens: number,
 ): Promise<{ text: string; usage: ChatUsage }> {
   initProxy();
-  const url = `${settings.ZHIPU_ANTHROPIC_URL}/v1/messages`;
-  const headers = {
-    Authorization: `Bearer ${settings.ZHIPU_API_KEY}`,
-    'anthropic-version': '2023-06-01',
-    'content-type': 'application/json',
-  };
+  const url = anthropicMessagesUrl(baseUrl);
+  const headers = anthropicHeaders(apiKey);
   const payload = JSON.stringify({
     model,
     max_tokens: maxTokens,
-    system,
-    messages: messages.map((m) => ({ role: m.role, content: m.content })),
+    system: sanitizeUnicode(system),
+    messages: messages.map((m) => ({ role: m.role, content: sanitizeUnicode(m.content) })),
   });
   let lastErr: Error | undefined;
   for (let attempt = 0; attempt <= 6; attempt++) {
@@ -122,15 +123,19 @@ async function zhipuAnthropicMessages(
       await new Promise((r) => setTimeout(r, wait));
     }
     try {
-      const resp = await undiciFetch(url, { method: 'POST', headers, body: payload, dispatcher: zhipuDispatcher, signal: AbortSignal.timeout(300_000) });
+      const resp = await undiciFetch(url, { method: 'POST', headers, body: payload, dispatcher: labelDispatcher, signal: AbortSignal.timeout(300_000) });
       if (resp.status === 429 || resp.status >= 500) {
         const t = await resp.text().catch(() => '');
-        lastErr = new Error(`智谱 HTTP ${resp.status}: ${t.slice(0, 200)}`);
+        const err = new Error(`${providerName} HTTP ${resp.status}: ${t.slice(0, 200)}`);
+        if (resp.status === 429 && (t.includes('"1310"') || t.includes('7 天使用上限'))) {
+          throw new NonRetryableProviderError(err.message);
+        }
+        lastErr = err;
         continue; // 退避重试
       }
       if (!resp.ok) {
         const t = await resp.text().catch(() => '');
-        throw new Error(`智谱 HTTP ${resp.status}: ${t.slice(0, 300)}`);
+        throw new NonRetryableProviderError(`${providerName} HTTP ${resp.status}: ${t.slice(0, 300)}`);
       }
       const j = (await resp.json()) as {
         content?: Array<{ type: string; text?: string }>;
@@ -143,11 +148,29 @@ async function zhipuAnthropicMessages(
         usage: { prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens, prompt_cache_hit_tokens: u.cache_read_input_tokens },
       };
     } catch (e) {
+      if (e instanceof NonRetryableProviderError) throw e;
       lastErr = e instanceof Error ? e : new Error(String(e));
       // 网络/超时错误也重试
     }
   }
-  throw lastErr ?? new Error('智谱调用失败');
+  throw lastErr ?? new Error(`${providerName} 调用失败`);
+}
+
+export function completeDeepseek(
+  model: string,
+  system: string,
+  messages: ChatMsg[],
+  maxTokens: number,
+): Promise<{ text: string; usage: ChatUsage }> {
+  return anthropicMessages(
+    'DeepSeek',
+    settings.DEEPSEEK_BASE_URL,
+    settings.DEEPSEEK_API_KEY,
+    system,
+    messages,
+    model,
+    maxTokens,
+  );
 }
 
 const LABEL_PROVIDERS: Record<LabelProvider, () => LabelModel> = {
@@ -155,32 +178,33 @@ const LABEL_PROVIDERS: Record<LabelProvider, () => LabelModel> = {
     provider: 'deepseek-pro',
     model: MODEL_PRO,
     maxTokens: PRO_MAX_TOKENS,
-    complete: async (system, messages, maxTokens) => {
-      const resp = await pro().chat.completions.create({
-        model: MODEL_PRO,
-        ...(maxTokens ? { max_tokens: maxTokens } : {}),
-        messages: [{ role: 'system', content: system }, ...messages],
-      });
-      const u = resp.usage as { prompt_tokens?: number; completion_tokens?: number; prompt_cache_hit_tokens?: number } | undefined;
-      return {
-        text: resp.choices[0]?.message?.content ?? '',
-        usage: { prompt_tokens: u?.prompt_tokens, completion_tokens: u?.completion_tokens, prompt_cache_hit_tokens: u?.prompt_cache_hit_tokens },
-      };
-    },
+    complete: async (system, messages, maxTokens) =>
+      completeDeepseek(MODEL_PRO, system, messages, maxTokens ?? PRO_MAX_TOKENS),
   }),
   'glm-5.2': () => ({
     provider: 'glm-5.2',
     model: MODEL_ZHIPU,
     maxTokens: 8192,
     complete: async (system, messages, maxTokens) =>
-      zhipuAnthropicMessages(system, messages, MODEL_ZHIPU, maxTokens ?? 8192),
+      anthropicMessages(
+        '智谱',
+        settings.ZHIPU_BASE_URL,
+        settings.ZHIPU_API_KEY,
+        system,
+        messages,
+        MODEL_ZHIPU,
+        maxTokens ?? 8192,
+      ),
   }),
 };
 
-/** 打标签用的统一模型。override（CLI --model）优先于 config.LABEL_PROVIDER。 */
-export function labelModel(override?: string): LabelModel {
-  const key = (override && override in LABEL_PROVIDERS ? override : settings.LABEL_PROVIDER) as LabelProvider;
-  return LABEL_PROVIDERS[key]();
+export function isLabelProvider(value: string): value is LabelProvider {
+  return value in LABEL_PROVIDERS;
+}
+
+/** 打标签用的统一模型。 */
+export function labelModel(provider: LabelProvider): LabelModel {
+  return LABEL_PROVIDERS[provider]();
 }
 
 /* ---------------- 并发控制（#7，默认 LLM_CONCURRENCY=100）---------------- */

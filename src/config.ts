@@ -7,14 +7,15 @@ import { z } from 'zod';
 
 const EnvSchema = z.object({
   DEEPSEEK_API_KEY: z.string().default(''),
-  DEEPSEEK_BASE_URL: z.string().default('https://api.deepseek.com'),
-  // 智谱 GLM（OpenAI 兼容端点，国内直连）—— 打标签可选模型
+  DEEPSEEK_BASE_URL: z.string().url(),
+  // 智谱 GLM（Anthropic Messages 端点，国内直连）
   ZHIPU_API_KEY: z.string().default(''),
-  ZHIPU_BASE_URL: z.string().default('https://open.bigmodel.cn/api/paas/v4'),
+  ZHIPU_BASE_URL: z.string().url(),
   SERPER_API_KEY: z.string().default(''),
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
   NO_PROXY: z.string().default('localhost,127.0.0.1,api.deepseek.com,open.bigmodel.cn'),
+  EMBEDDING_MODEL_PATH: z.string().default('/models/bge-m3'),
 });
 const env = EnvSchema.parse(process.env);
 
@@ -27,10 +28,12 @@ export const config = {
 
   // ---- 智谱 GLM（走 Anthropic 兼容端点，coding plan 覆盖 glm-5.2，国内直连）----
   ZHIPU_MODEL: 'glm-5.2', // 智谱 GLM-5.2
-  ZHIPU_ANTHROPIC_URL: 'https://open.bigmodel.cn/api/anthropic', // Anthropic Messages 端点（coding plan 走这条，绕开按量计费余额）
-  // 打标签（classify）用的模型 provider：'glm-5.2'（智谱，默认）| 'deepseek-pro'（DeepSeek v4-pro）
-  // CLI `classify --model <provider>` 可临时覆盖。
-  LABEL_PROVIDER: 'glm-5.2',
+  // 打标签默认让两个 provider 各跑一次。CLI `classify --model <provider|both>` 可覆盖。
+  LABEL_PROVIDERS: ['glm-5.2', 'deepseek-pro'],
+  LABEL_CONCURRENCY: {
+    'glm-5.2': 5,
+    'deepseek-pro': 500,
+  },
 
   // ---- Serper 检索 ----
   SERPER_CONCURRENCY: 5, // Serper 搜索并发（账户有 RPM 限，太高会 429）
@@ -46,6 +49,14 @@ export const config = {
   RENDER_TIMEOUT_MS: 15000, // Playwright goto 导航超时（ms）；JS 重的站/无代理需要更久
   RENDER_NETWORKIDLE_MS: 8000, // 等网络静默上限（ms），独立于 goto 超时
   PAGE_TTL_HOURS: 168, // 去重 TTL：已抓页(ok)在此时间内跳过（断点续跑/去重用）
+
+  // ---- proxychains 抓取代理 ----
+  CRAWL_USE_PROXYCHAINS: true, // 抓网页时是否通过 proxychains 重启 CLI；LLM/Serper 不受此项强制影响
+  PROXYCHAINS_BIN: '/usr/bin/proxychains4',
+  PROXYCHAINS_CONFIG_FILE: 'data/proxychains.conf',
+  PROXYCHAINS_PROXY_TYPE: 'socks5',
+  PROXYCHAINS_PROXY_HOST: 'host.docker.internal',
+  PROXYCHAINS_PROXY_PORT: 29999,
 
   // ---- LLM ----
   LLM_CONCURRENCY: 100, // DeepSeek LLM 并发（429 自动退避）

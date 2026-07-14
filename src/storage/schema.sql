@@ -28,36 +28,40 @@ CREATE TABLE IF NOT EXISTS links (
   PRIMARY KEY (from_url_hash, to_url)
 );
 
--- 网页分类标签（deepseek-v4-pro 打标，见 src/classify.ts）
+-- 网页分类标签。相同页面按 provider 分别保存，供双模型比较与共识数据集使用。
 CREATE TABLE IF NOT EXISTS page_labels (
-  url_hash TEXT PRIMARY KEY,
-  keep TEXT,                       -- keep | drop_lowinfo | drop_offtopic | borderline
-  qwl_layers TEXT,                 -- JSON 数组：器/网/链/云
-  role TEXT,                       -- vendor|distributor|network_platform|...
-  seed_value TEXT,                 -- hub | entity | mention | dead_end
-  signal_domains TEXT,             -- JSON 数组：信号/传感类别
+  url_hash TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  is_asset INTEGER NOT NULL,
+  asset_type TEXT,
+  is_discovery INTEGER NOT NULL,
+  discovery_type TEXT,
+  role TEXT,
   entity_name TEXT,
   confidence REAL,
   evidence TEXT,
   model TEXT,
   labeled_at TEXT,
-  raw_json TEXT
+  raw_json TEXT,
+  PRIMARY KEY (url_hash, provider)
 );
-CREATE INDEX IF NOT EXISTS idx_labels_keep ON page_labels(keep);
-CREATE INDEX IF NOT EXISTS idx_labels_seed ON page_labels(seed_value);
+CREATE INDEX IF NOT EXISTS idx_page_labels_provider ON page_labels(provider);
+CREATE INDEX IF NOT EXISTS idx_page_labels_asset ON page_labels(provider, is_asset);
+CREATE INDEX IF NOT EXISTS idx_page_labels_discovery ON page_labels(provider, is_discovery);
 
 -- 域名级分类（由 page_labels 聚合而来，见 src/classify.ts 的 rollup）
 CREATE TABLE IF NOT EXISTS domain_labels (
-  domain TEXT PRIMARY KEY,
+  domain TEXT NOT NULL,
+  provider TEXT NOT NULL,
   pages INTEGER,                   -- 已打标页数
-  keep TEXT,                       -- 域名级 keep（有一页 keep 即 keep）
-  qwl_layers TEXT,                 -- JSON 数组：并集
-  role TEXT,                       -- 多数页的角色
-  seed_value TEXT,                 -- 最高优先级 hub>entity>mention>dead_end
-  signal_domains TEXT,             -- JSON 数组：并集
-  entity_names TEXT,               -- JSON 数组：去重实体名
+  is_asset INTEGER,                -- 任一页面为 true 即 true
+  asset_types TEXT,                -- JSON 数组：去重并集
+  is_discovery INTEGER,            -- 任一页面为 true 即 true
+  discovery_types TEXT,            -- JSON 数组：去重并集
+  role_types TEXT,                 -- JSON 数组：去重并集
+  entity_names TEXT,               -- JSON 数组：去重并集
   avg_confidence REAL,
-  updated_at TEXT
+  updated_at TEXT,
+  PRIMARY KEY (domain, provider)
 );
-CREATE INDEX IF NOT EXISTS idx_dlabels_keep ON domain_labels(keep);
-CREATE INDEX IF NOT EXISTS idx_dlabels_seed ON domain_labels(seed_value);
+CREATE INDEX IF NOT EXISTS idx_domain_labels_provider ON domain_labels(provider);

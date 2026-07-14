@@ -6,7 +6,7 @@
  *
  * 用法: npm run probe
  */
-import { flash, pro, labelModel, initProxy, MODEL_FLASH, MODEL_PRO, MODEL_ZHIPU } from './llm.js';
+import { completeDeepseek, labelModel, initProxy, MODEL_FLASH, MODEL_PRO, MODEL_ZHIPU } from './llm.js';
 import { settings } from './config.js';
 
 type Result = { name: string; ok: boolean; detail: string };
@@ -40,34 +40,24 @@ async function main(): Promise<void> {
   } else {
     results.push(
       await check(`DeepSeek flash (${MODEL_FLASH})`, async () => {
-        const client = flash();
-        const r = await client.chat.completions.create({
-          model: MODEL_FLASH,
-          messages: [{ role: 'user', content: '回复两个字符: OK' }],
-          max_tokens: 64,
-        });
-        const msg = r.choices[0]?.message as
-          | { content?: string | null; reasoning_content?: string | null }
-          | undefined;
-        const txt = msg?.content ?? '';
-        const rc = msg?.reasoning_content ? String(msg.reasoning_content).slice(0, 40) : '';
-        return `content=${JSON.stringify(txt)} reasoning=${rc ? JSON.stringify(rc) : '(无)'} in=${r.usage?.prompt_tokens} out=${r.usage?.completion_tokens}`;
+        const r = await completeDeepseek(
+          MODEL_FLASH,
+          'You are a connectivity probe.',
+          [{ role: 'user', content: '回复两个字符: OK' }],
+          64,
+        );
+        return `content=${JSON.stringify(r.text)} in=${r.usage.prompt_tokens} out=${r.usage.completion_tokens}`;
       }),
     );
     results.push(
       await check(`DeepSeek pro (${MODEL_PRO})`, async () => {
-        const client = pro();
-        const r = await client.chat.completions.create({
-          model: MODEL_PRO,
-          messages: [{ role: 'user', content: '回复两个字符: OK' }],
-          max_tokens: 64,
-        });
-        const msg = r.choices[0]?.message as
-          | { content?: string | null; reasoning_content?: string | null }
-          | undefined;
-        const txt = msg?.content ?? '';
-        const rc = msg?.reasoning_content ? String(msg.reasoning_content).slice(0, 40) : '';
-        return `content=${JSON.stringify(txt)} reasoning=${rc ? JSON.stringify(rc) : '(无)'} in=${r.usage?.prompt_tokens} out=${r.usage?.completion_tokens}`;
+        const r = await completeDeepseek(
+          MODEL_PRO,
+          'You are a connectivity probe.',
+          [{ role: 'user', content: '回复两个字符: OK' }],
+          64,
+        );
+        return `content=${JSON.stringify(r.text)} in=${r.usage.prompt_tokens} out=${r.usage.completion_tokens}`;
       }),
     );
   }

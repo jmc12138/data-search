@@ -1,361 +1,314 @@
 #!/usr/bin/env python3
-"""bge-m3 5 头微调入口。frozen / lora 两种模式，纯 PyTorch loop。
-
-设计见 README.md。要点：
-  - frozen: encoder 冻结只训 5 头；forward 走 no_grad 省显存。
-  - lora:    peft LoRA 套在 encoder 上 + 头；grad checkpointing；bf16。
-  - 类别不均衡: inverse class weight（single CE）+ pos_weight（multi BCE，clamp 上限）。
-  - role null→-100 mask；整批 role 全 null 时 loss 跳过该项。
-  - 每轮 val 评估，存最佳（仅可训练参数）+ config + label_schema + metrics；早停。
-"""
+"""配置驱动的层级五头训练。多卡用 accelerate launch 启动。"""
 from __future__ import annotations
-import sys, os, json, math, time, argparse
-from contextlib import nullcontext
-from collections import Counter
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-# 模型已全量缓存。必须在 import transformers **之前**设：huggingface_hub 的 ENDPOINT /
-# HF_HUB_OFFLINE 在 import 时冻结，且 transformers 5.x 加载 tokenizer 时 is_base_mistral()
-# 会联网查 HF API，本机到 huggingface.co 不可达 → Network is unreachable。强制离线绕过。
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-
-import numpy as np
-import torch
-from torch.utils.data import DataLoader
-from torch.optim import AdamW
-from transformers import AutoTokenizer, get_linear_schedule_with_warmup
+import argparse
+import json
+from pathlib import Path
 
 from config import TrainConfig, seed_everything, set_hf_env
-from labels import load_label2id, DIMS, SINGLE, MULTI
-from data import JsonlDataset, ChunkCollator, TokenBudgetBatchSampler, doc_lengths
-from model import BgeMultiHead
-from evaluate import collect_preds, evaluate, format_report
 
 
-# ----------------------------- CLI -----------------------------
-def build_cfg(argv=None) -> TrainConfig:
-    p = argparse.ArgumentParser(description="bge-m3 5 头微调")
-    p.add_argument("--mode", default="frozen", choices=["frozen", "lora", "full"])
-    p.add_argument("--train", required=True)
-    p.add_argument("--val", required=True)
-    p.add_argument("--label2id", required=True)
-    p.add_argument("--out", required=True)
-    p.add_argument("--epochs", type=int)
-    p.add_argument("--lr", type=float)
-    p.add_argument("--lr-heads", type=float)
-    p.add_argument("--batch-size", type=int)
-    p.add_argument("--grad-accum", type=int)
-    p.add_argument("--max-tokens", type=int)
-    p.add_argument("--head-dropout", type=float)
-    p.add_argument("--head-type", choices=["linear", "mlp"], default=None)
-    p.add_argument("--head-hidden", type=int)
-    p.add_argument("--label-smoothing", type=float)
-    p.add_argument("--ls-per-head", default=None,
-                   help='per-head label smoothing JSON, 如 \'{"role":0.1,"signal_domains":0.1,"keep":0}\'')
-    p.add_argument("--heads", default=None,
-                   help="只训/评这些头（逗号分隔，如 role）；空=全 5 头多任务。单任务实验用")
-    p.add_argument("--max-chunks", type=int)
-    p.add_argument("--max-seq-len", type=int)
-    p.add_argument("--lora-r", type=int)
-    p.add_argument("--lora-alpha", type=int)
-    p.add_argument("--lora-targets", default=None)
-    p.add_argument("--lora-dropout", type=float)
-    p.add_argument("--warmup-ratio", type=float)
-    p.add_argument("--weight-decay", type=float)
-    p.add_argument("--patience", type=int)
-    p.add_argument("--class-weights", choices=["none", "inverse"])
-    p.add_argument("--pos-weight-cap", type=float)
-    p.add_argument("--seed", type=int)
-    p.add_argument("--limit", type=int)
-    p.add_argument("--max-grad-norm", type=float)
-    p.add_argument("--hf-home", default=None)
-    # 各头损失权重
-    for d, key in (("keep", "w-keep"), ("qwl_layers", "w-qwl"),
-                   ("role", "w-role"), ("seed_value", "w-seed"), ("signal_domains", "w-signal")):
-        p.add_argument(f"--{key}", type=float, dest=f"w_{d}")
-    p.add_argument("--cpu", action="store_true")
-    p.add_argument("--smoke", action="store_true")
-    p.add_argument("--model-name", default=None,
-                   help="encoder 模型（默认 cfg.model_name=BAAI/bge-m3；Qwen 跑 Qwen/Qwen3-Embedding-4B/8B）")
-    p.add_argument("--torch-dtype", default=None, choices=[None, "bf16", "fp32"],
-                   help="模型加载精度（Qwen 建议 bf16 省显存；None=transformers 默认）")
-    p.add_argument("--attn-impl", default=None, choices=[None, "sdpa", "eager", "flash_attention_2"],
-                   help="注意力实现（Hopper 建议 sdpa；None=默认）")
-    p.add_argument("--eval-every", type=int, default=1, help="每 N 步 eval（默认每 epoch）")
-    args = p.parse_args(argv)
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="training/config.example.json")
+    parser.add_argument("--train")
+    parser.add_argument("--val")
+    parser.add_argument("--label2id")
+    parser.add_argument("--out")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--epochs", type=int)
+    parser.add_argument("--smoke", action="store_true")
+    return parser.parse_args()
 
-    cfg = TrainConfig()
-    cfg.mode = args.mode
-    cfg.train, cfg.val, cfg.label2id, cfg.out = args.train, args.val, args.label2id, args.out
-    cfg.smoke, cfg.cpu = args.smoke, args.cpu
-    num_fields = ["epochs", "lr", "lr_heads", "batch_size", "grad_accum", "max_tokens",
-                  "head_dropout", "max_chunks", "max_seq_len", "lora_r", "lora_alpha",
-                  "lora_dropout", "warmup_ratio", "weight_decay", "patience",
-                  "pos_weight_cap", "seed", "limit", "max_grad_norm",
-                  "head_hidden", "label_smoothing"]
-    for f in num_fields:
-        v = getattr(args, f, None)
-        if v is not None:
-            setattr(cfg, f, v)
-    if args.class_weights:
-        cfg.class_weights = args.class_weights
-    if args.head_type:
-        cfg.head_type = args.head_type
-    if args.ls_per_head:
-        cfg.label_smoothing_per_head = json.loads(args.ls_per_head)
-    if args.lora_targets:
-        cfg.lora_targets = tuple(args.lora_targets.split(","))
-    if args.heads:
-        cfg.active_heads = tuple(d.strip() for d in args.heads.split(",") if d.strip())
-    if args.hf_home:
-        cfg.hf_home = args.hf_home
-    for d in DIMS:
-        v = getattr(args, f"w_{d}", None)
-        if v is not None:
-            setattr(cfg, f"w_{d}", v)
-    if args.model_name:
-        cfg.model_name = args.model_name
-    cfg._torch_dtype_str = args.torch_dtype     # main 里转 torch.dtype
-    cfg._attn_impl = args.attn_impl
-    cfg._eval_every = args.eval_every
+
+def apply_overrides(cfg: TrainConfig, args: argparse.Namespace) -> TrainConfig:
+    if args.train is not None:
+        cfg.train = args.train
+    if args.val is not None:
+        cfg.val = args.val
+    if args.label2id is not None:
+        cfg.label2id = args.label2id
+    if args.out is not None:
+        cfg.out = args.out
+    if args.limit is not None:
+        cfg.limit = args.limit
+    if args.epochs is not None:
+        cfg.epochs = args.epochs
+    if args.smoke:
+        cfg.epochs = min(cfg.epochs, 1)
+        cfg.limit = cfg.limit or 32
+        cfg.max_seq_len = min(cfg.max_seq_len, 256)
+        cfg.max_chunks = min(cfg.max_chunks, 2)
+        cfg.max_batch_tokens = min(cfg.max_batch_tokens, 4096)
+        cfg.max_docs_per_batch = min(cfg.max_docs_per_batch, 4)
+        cfg.early_stopping_patience = 1
+    cfg.validate()
     return cfg
 
 
-# ----------------------------- 类别权重 -----------------------------
-def compute_class_weights(ds: JsonlDataset, pos_weight_cap: float):
-    """inverse freq：single→CE weight；multi→BCE pos_weight（clamp 上限，防 1 样本类爆炸）。"""
-    n = len(ds)
-    single_w, multi_pw = {}, {}
-    for d in SINGLE:
-        cnt = Counter()
-        for s in ds.samples:
-            v = s["labels"][d]
-            if v >= 0:           # role null=-100 不参与
-                cnt[v] += 1
-        k = len(cnt) or 1
-        w = []
-        for i in range(len(ds.lm.dims[d].classes)):
-            c = cnt.get(i, 0)
-            # inverse: n/(k*c)；0 样本类权重给 0（永不被索引）
-            w.append(0.0 if c == 0 else n / (k * c))
-        single_w[d] = torch.tensor(w, dtype=torch.float)
-    for d in MULTI:
-        arr = np.array([s["labels"][d] for s in ds.samples])  # (N, n_cls)
-        pos = arr.sum(0)
-        neg = n - pos
-        pw = np.where(pos > 0, neg / np.maximum(pos, 1), pos_weight_cap)
-        pw = np.minimum(pw, pos_weight_cap)
-        multi_pw[d] = torch.tensor(pw, dtype=torch.float)
-    return single_w, multi_pw
+def class_weights(dataset, label_map, strategy: str):
+    import torch
+    from labels import DIMS, NULL_VALUE
+
+    if strategy == "none":
+        return None
+    result = {}
+    for dim in DIMS:
+        counts = torch.zeros(label_map.dims[dim].n, dtype=torch.float)
+        for sample in dataset.samples:
+            target = sample["targets"][dim]
+            if target != NULL_VALUE:
+                counts[target] += 1
+        counts = counts.clamp_min(1)
+        weights = counts.reciprocal()
+        if strategy == "inverse_sqrt":
+            weights = weights.sqrt()
+        result[dim] = weights / weights.mean()
+    return result
 
 
-# ----------------------------- 训练 -----------------------------
-def main():
-    cfg = build_cfg()
-    seed_everything(cfg.seed)
-    set_hf_env(cfg)
+def evaluate(model, loader, accelerator):
+    import numpy as np
+    import torch
+    from labels import DIMS
+    from metrics import compute_metrics
 
-    device = torch.device("cuda" if (torch.cuda.is_available() and not cfg.cpu) else "cpu")
-    amp_dtype = torch.bfloat16 if device.type == "cuda" else None
-    print(f"[env] device={device} amp={amp_dtype} mode={cfg.mode} "
-          f"frozen-encoder={'Y' if cfg.mode=='frozen' else 'N'}", flush=True)
+    model.eval()
+    predictions = {dim: [] for dim in DIMS}
+    targets = {dim: [] for dim in DIMS}
+    losses = []
+    with torch.no_grad():
+        for batch in loader:
+            logits = model(
+                batch["input_ids"],
+                batch["attention_mask"],
+                batch["chunk_counts"],
+            )
+            for dim in DIMS:
+                pred, truth = accelerator.gather_for_metrics(
+                    (logits[dim].argmax(-1), batch["targets"][dim])
+                )
+                predictions[dim].append(pred.cpu().numpy())
+                targets[dim].append(truth.cpu().numpy())
+    merged_predictions = {dim: np.concatenate(values) for dim, values in predictions.items()}
+    merged_targets = {dim: np.concatenate(values) for dim, values in targets.items()}
+    return compute_metrics(merged_predictions, merged_targets), losses
 
-    lm = load_label2id(cfg.label2id)
-    num_classes = lm.num_classes()
-    print(f"[data] class_order_hash={lm.class_order_hash} num_classes={num_classes}", flush=True)
 
-    tok = AutoTokenizer.from_pretrained(cfg.model_name)
-    if tok.pad_token_id is None:
-        tok.pad_token = tok.eos_token   # Qwen 等因果模型无 pad → 用 eos 凑
-        print(f"[tok] pad_token 缺失，用 eos (id={tok.pad_token_id}) 顶替", flush=True)
-
-    train_ds = JsonlDataset(cfg.train, tok, lm, cfg.max_chunks, cfg.max_seq_len, cfg.limit)
-    val_ds = JsonlDataset(cfg.val, tok, lm, cfg.max_chunks, cfg.max_seq_len)
-    print(f"[data] train={len(train_ds)} val={len(val_ds)} "
-          f"(limit={cfg.limit})", flush=True)
-    assert len(train_ds) and len(val_ds), "数据集为空"
-
-    collator = ChunkCollator(tok.pad_token_id)
-    train_sampler = TokenBudgetBatchSampler(doc_lengths(train_ds), max_tokens=cfg.max_tokens,
-                                            max_docs=cfg.batch_size, seed=cfg.seed, shuffle=True)
-    val_sampler = TokenBudgetBatchSampler(doc_lengths(val_ds), max_tokens=cfg.max_tokens,
-                                          max_docs=cfg.batch_size, seed=cfg.seed, shuffle=False)
-    train_loader = DataLoader(train_ds, batch_sampler=train_sampler,
-                              collate_fn=collator, num_workers=0)
-    val_loader = DataLoader(val_ds, batch_sampler=val_sampler,
-                            collate_fn=collator, num_workers=0)
-
-    # ---- 模型 ----
-    _dtype = {"bf16": torch.bfloat16, "fp32": torch.float32}.get(cfg._torch_dtype_str)
-    model = BgeMultiHead(cfg.model_name, num_classes, head_dropout=cfg.head_dropout,
-                         head_type=cfg.head_type, head_hidden=cfg.head_hidden,
-                         label_smoothing=cfg.label_smoothing,
-                         label_smoothing_per_head=cfg.label_smoothing_per_head,
-                         active_heads=cfg.active_heads or None,
-                         torch_dtype=_dtype, attn_impl=cfg._attn_impl)
-    if cfg.active_heads:
-        print(f"[model] active_heads={list(cfg.active_heads)} （单/子任务：encoder 独占这些头）", flush=True)
-    # 损失权重
-    model.set_loss_weights({"keep": cfg.w_keep, "qwl_layers": cfg.w_qwl,
-                            "role": cfg.w_role, "seed_value": cfg.w_seed,
-                            "signal_domains": cfg.w_signal})
-    if cfg.mode == "lora":
-        from peft import LoraConfig, get_peft_model
-        lc = LoraConfig(r=cfg.lora_r, lora_alpha=cfg.lora_alpha,
-                        lora_dropout=cfg.lora_dropout, target_modules=list(cfg.lora_targets))
-        model.encoder = get_peft_model(model.encoder, lc)
-        model.enable_grad_checkpointing()
-        print("[model] LoRA applied", flush=True)
-    elif cfg.mode == "full":
-        model.enable_grad_checkpointing()
-        print("[model] full fine-tune（全 568M 可训，grad checkpointing on）", flush=True)
-    else:
-        model.freeze_encoder()
-
-    model.to(device)
-
-    # 类别权重（搬到 device 后再 copy 进 buffer）
-    if cfg.class_weights == "inverse":
-        sw, pw = compute_class_weights(train_ds, cfg.pos_weight_cap)
-        model.set_class_weights({d: t.to(device) for d, t in sw.items()},
-                                {d: t.to(device) for d, t in pw.items()})
-        print(f"[loss] class_weights=inverse (pos_weight_cap={cfg.pos_weight_cap})", flush=True)
-    else:
-        print("[loss] class_weights=none", flush=True)
-
-    # ---- 优化器（头单独 lr；lora/full 另给 encoder 组 lr）----
-    head_params = list(model.heads.parameters())
-    if cfg.mode == "lora":
-        lora_params = [p for n, p in model.named_parameters()
-                       if p.requires_grad and "lora_" in n.lower()]
-        optim = AdamW([
-            {"params": head_params, "lr": cfg.lr_heads},
-            {"params": lora_params, "lr": cfg.lr},
-        ], weight_decay=cfg.weight_decay)
-        n_train = sum(p.numel() for p in head_params) + sum(p.numel() for p in lora_params)
-    elif cfg.mode == "full":
-        enc_params = [p for n, p in model.encoder.named_parameters() if p.requires_grad]
-        optim = AdamW([
-            {"params": enc_params, "lr": cfg.lr},        # encoder 低 LR（如 1e-5）
-            {"params": head_params, "lr": cfg.lr_heads}, # 头高 LR（如 1e-3）
-        ], weight_decay=cfg.weight_decay)
-        n_train = sum(p.numel() for p in enc_params) + sum(p.numel() for p in head_params)
-    else:
-        optim = AdamW(head_params, lr=cfg.lr, weight_decay=cfg.weight_decay)
-        n_train = sum(p.numel() for p in head_params)
-    trainable_keys = {n for n, p in model.named_parameters() if p.requires_grad}
-    print(f"[optim] trainable params={n_train/1e6:.2f}M | heads_lr={cfg.lr_heads} "
-          f"{'lora_lr='+str(cfg.lr) if cfg.mode=='lora' else ''}", flush=True)
-
-    steps_per_epoch = math.ceil(len(train_loader) / cfg.grad_accum)
-    total_steps = steps_per_epoch * cfg.epochs
-    warmup = int(cfg.warmup_ratio * total_steps)
-    sched = get_linear_schedule_with_warmup(optim, warmup, total_steps)
-    print(f"[sched] total_steps={total_steps} warmup={warmup} "
-          f"steps/epoch={steps_per_epoch} accum={cfg.grad_accum}", flush=True)
-
-    os.makedirs(cfg.out, exist_ok=True)
-    best_primary, best_epoch, bad = -1.0, -1, 0
-    t_start = time.time()
-    for epoch in range(1, cfg.epochs + 1):
-        model.train()
-        train_sampler.set_epoch(epoch - 1)
-        if cfg.mode == "frozen":
-            model.encoder.eval()       # encoder 保持 eval（dropout off），头在 train
-        optim.zero_grad()
-        run_loss, seen, micro = 0.0, 0, 0
-        te = time.time()
-        for i, batch in enumerate(train_loader):
-            ids = batch["input_ids"].to(device)
-            mask = batch["attention_mask"].to(device)
-            dcc = batch["doc_chunk_counts"].to(device)
-            labels = {d: batch["labels"][d].to(device) for d in model.active_heads}
-            ctx = (torch.autocast(device_type="cuda", dtype=amp_dtype)
-                   if amp_dtype else nullcontext())
-            with ctx:
-                loss, _ = model(ids, mask, dcc, labels=labels)
-                loss = loss / cfg.grad_accum
-            loss.backward()
-            run_loss += float(loss) * cfg.grad_accum
-            seen += dcc.size(0)
-            if (i + 1) % cfg.grad_accum == 0:
-                torch.nn.utils.clip_grad_norm_(
-                    (p for p in model.parameters() if p.requires_grad), cfg.max_grad_norm)
-                optim.step()
-                sched.step()
-                optim.zero_grad()
-                micro += 1
-        # flush 残留梯度（epoch 末不足 grad_accum 的那几个 micro-batch，否则白累加）
-        if micro * cfg.grad_accum < len(train_loader):
-            torch.nn.utils.clip_grad_norm_(
-                (p for p in model.parameters() if p.requires_grad), cfg.max_grad_norm)
-            optim.step()
-            sched.step()
-            optim.zero_grad()
-            micro += 1
-
-        # ---- eval ----
-        preds = collect_preds(model, val_loader, device, amp_dtype)
-        metrics = evaluate(preds, lm)
-        primary = metrics["_composite"]["primary_mean"]
-        dt = time.time() - te
-        flag = ""
-        if primary > best_primary + 1e-6:
-            best_primary, best_epoch, bad = primary, epoch, 0
-            _save_best(model, cfg, lm, metrics, epoch, primary, trainable_keys)
-            flag = " ★ saved"
-        else:
-            bad += 1
-        print(f"[epoch {epoch:>2}/{cfg.epochs}] loss={run_loss/max(micro,1):.4f} "
-              f"primary={primary:.4f} macro={metrics['_composite']['f1_macro_mean']:.4f} "
-              f"exact={metrics['_exact_match']:.4f} | best={best_primary:.4f}@{best_epoch}"
-              f" patience={bad}/{cfg.patience} ({dt:.0f}s){flag}", flush=True)
-
-        if bad >= cfg.patience:
-            print(f"[early-stop] {cfg.patience} 轮无提升，停止。", flush=True)
-            break
-
-    # ---- 最终报告 ----
-    print("\n" + "=" * 72)
-    print(f"最佳模型: epoch {best_epoch} | 复合主指标={best_primary:.4f}")
-    # 重载最佳权重再打一次完整报告
-    best_ckpt = os.path.join(cfg.out, "best_model.pt")
-    if os.path.exists(best_ckpt):
-        sd = torch.load(best_ckpt, map_location=device)
-        model.load_state_dict(sd, strict=False)
-    preds = collect_preds(model, val_loader, device, amp_dtype)
-    metrics = evaluate(preds, lm)
-    print(format_report(preds, lm, metrics))
-    summary = {
-        "best_epoch": best_epoch, "best_primary": best_primary,
-        "primary_mean": metrics["_composite"]["primary_mean"],
-        "f1_macro_mean": metrics["_composite"]["f1_macro_mean"],
-        "exact_match": metrics["_exact_match"],
-        "elapsed_sec": round(time.time() - t_start, 1),
-        "device": str(device), "mode": cfg.mode,
+def save_best(model, accelerator, cfg: TrainConfig, label_map, metrics: dict) -> None:
+    if not accelerator.is_main_process:
+        return
+    out = Path(cfg.out)
+    out.mkdir(parents=True, exist_ok=True)
+    unwrapped = accelerator.unwrap_model(model)
+    trainable = {
+        name: parameter.detach().cpu()
+        for name, parameter in unwrapped.named_parameters()
+        if parameter.requires_grad
     }
-    with open(os.path.join(cfg.out, "summary.json"), "w", encoding="utf-8") as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
-    print(f"\n[done] {json.dumps(summary, ensure_ascii=False)}", flush=True)
+    accelerator.save(trainable, out / "trainable_state.pt")
+    (out / "config.json").write_text(
+        json.dumps(cfg.to_dict(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (out / "label2id.json").write_text(
+        json.dumps(label_map.to_schema(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (out / "metrics.json").write_text(
+        json.dumps(metrics, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
-def _save_best(model, cfg, lm, metrics, epoch, primary, trainable_keys):
-    sd = {k: v for k, v in model.state_dict().items()
-          if k in trainable_keys or any(k.startswith(p) for p in
-             ("sw_", "pw_"))}  # 头权重 + 类权重 buffer（小）
-    torch.save(sd, os.path.join(cfg.out, "best_model.pt"))
-    with open(os.path.join(cfg.out, "config.json"), "w", encoding="utf-8") as f:
-        json.dump(cfg.to_dict(), f, ensure_ascii=False, indent=2)
-    with open(os.path.join(cfg.out, "label_schema.json"), "w", encoding="utf-8") as f:
-        json.dump(lm.to_schema(), f, ensure_ascii=False, indent=2)
-    with open(os.path.join(cfg.out, "metrics.json"), "w", encoding="utf-8") as f:
-        json.dump({"class_order_hash": lm.class_order_hash,
-                   "best_composite": primary, "epoch": epoch,
-                   "metrics": metrics}, f, ensure_ascii=False, indent=2)
+def main() -> None:
+    args = parse_args()
+    cfg = apply_overrides(TrainConfig.from_json(args.config), args)
+    set_hf_env(cfg)
+    seed_everything(cfg.seed)
+
+    import torch
+    from accelerate import Accelerator
+    from peft import LoraConfig, TaskType, get_peft_model
+    from torch.optim import AdamW
+    from torch.utils.data import DataLoader
+    from transformers import AutoTokenizer, get_cosine_schedule_with_warmup
+
+    from data import PageCollator, PageDataset, TokenBudgetBatchSampler, sample_shapes
+    from labels import load_label2id
+    from model import HierarchicalPageClassifier, hierarchical_loss
+
+    accelerator = Accelerator(
+        mixed_precision=cfg.precision,
+        gradient_accumulation_steps=cfg.grad_accum_steps,
+    )
+    label_map = load_label2id(cfg.label2id)
+    tokenizer = AutoTokenizer.from_pretrained(
+        cfg.model_name,
+        trust_remote_code=cfg.trust_remote_code,
+        local_files_only=True,
+    )
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    train_data = PageDataset(
+        cfg.train, tokenizer, label_map, cfg.max_chunks, cfg.max_seq_len,
+        cfg.chunk_selection, cfg.limit,
+    )
+    val_data = PageDataset(
+        cfg.val, tokenizer, label_map, cfg.max_chunks, cfg.max_seq_len,
+        cfg.chunk_selection, cfg.limit,
+    )
+    train_sampler = TokenBudgetBatchSampler(
+        sample_shapes(train_data), cfg.max_batch_tokens, cfg.max_docs_per_batch,
+        cfg.seed, True,
+    )
+    val_sampler = TokenBudgetBatchSampler(
+        sample_shapes(val_data), cfg.max_batch_tokens, cfg.max_docs_per_batch,
+        cfg.seed, False,
+    )
+    collator = PageCollator(tokenizer.pad_token_id)
+    train_loader = DataLoader(
+        train_data, batch_sampler=train_sampler, collate_fn=collator,
+        num_workers=cfg.num_workers,
+    )
+    val_loader = DataLoader(
+        val_data, batch_sampler=val_sampler, collate_fn=collator,
+        num_workers=cfg.num_workers,
+    )
+
+    dtype = torch.bfloat16 if cfg.precision == "bf16" else (
+        torch.float16 if cfg.precision == "fp16" else None
+    )
+    model = HierarchicalPageClassifier(
+        cfg.model_name,
+        label_map.num_classes(),
+        cfg.head_hidden,
+        cfg.head_dropout,
+        cfg.token_pooling,
+        cfg.chunk_pooling,
+        cfg.trust_remote_code,
+        cfg.attention_impl,
+        dtype,
+    )
+    if cfg.mode == "frozen":
+        model.freeze_encoder()
+    elif cfg.mode == "lora":
+        model.encoder = get_peft_model(
+            model.encoder,
+            LoraConfig(
+                task_type=TaskType.FEATURE_EXTRACTION,
+                r=cfg.lora_r,
+                lora_alpha=cfg.lora_alpha,
+                lora_dropout=cfg.lora_dropout,
+                target_modules=list(cfg.lora_targets),
+            ),
+        )
+    if cfg.gradient_checkpointing:
+        model.enable_gradient_checkpointing()
+
+    encoder_parameters = [
+        parameter for parameter in model.encoder.parameters() if parameter.requires_grad
+    ]
+    head_parameters = [
+        parameter
+        for name, parameter in model.named_parameters()
+        if parameter.requires_grad and not name.startswith("encoder.")
+    ]
+    groups = [{"params": head_parameters, "lr": cfg.head_learning_rate}]
+    if encoder_parameters:
+        groups.append({"params": encoder_parameters, "lr": cfg.learning_rate})
+    optimizer = AdamW(groups, weight_decay=cfg.weight_decay)
+    total_steps = max(1, len(train_loader) * cfg.epochs // cfg.grad_accum_steps)
+    scheduler = get_cosine_schedule_with_warmup(
+        optimizer,
+        num_warmup_steps=int(total_steps * cfg.warmup_ratio),
+        num_training_steps=total_steps,
+    )
+    weights = class_weights(train_data, label_map, cfg.class_weights)
+
+    model, optimizer, train_loader, val_loader, scheduler = accelerator.prepare(
+        model, optimizer, train_loader, val_loader, scheduler
+    )
+    if weights:
+        weights = {dim: value.to(accelerator.device) for dim, value in weights.items()}
+
+    best_score = -1.0
+    stale_epochs = 0
+    history = []
+    for epoch in range(cfg.epochs):
+        train_sampler.set_epoch(epoch)
+        model.train()
+        running_loss = 0.0
+        optimizer.zero_grad()
+        for batch in train_loader:
+            with accelerator.accumulate(model):
+                logits = model(
+                    batch["input_ids"],
+                    batch["attention_mask"],
+                    batch["chunk_counts"],
+                )
+                loss, _ = hierarchical_loss(logits, batch["targets"], weights)
+                accelerator.backward(loss)
+                if accelerator.sync_gradients:
+                    accelerator.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad()
+            running_loss += float(loss.detach())
+
+        metrics, _ = evaluate(model, val_loader, accelerator)
+        score = metrics["summary"]["macro_f1_mean"]
+        epoch_result = {
+            "epoch": epoch + 1,
+            "train_loss": running_loss / max(1, len(train_loader)),
+            "validation": metrics,
+        }
+        history.append(epoch_result)
+        accelerator.print(
+            f"epoch={epoch + 1} loss={epoch_result['train_loss']:.4f} "
+            f"macro_f1={score:.4f} exact={metrics['summary']['exact_match']:.4f}"
+        )
+        if score > best_score:
+            best_score = score
+            stale_epochs = 0
+            save_best(
+                model,
+                accelerator,
+                cfg,
+                label_map,
+                {"best_epoch": epoch + 1, "history": history, "best": metrics},
+            )
+        else:
+            stale_epochs += 1
+            if stale_epochs >= cfg.early_stopping_patience:
+                break
+
+    accelerator.wait_for_everyone()
+    max_memory_mib = (
+        torch.cuda.max_memory_allocated(accelerator.device) / (1024 * 1024)
+        if accelerator.device.type == "cuda"
+        else 0.0
+    )
+    if accelerator.is_main_process:
+        Path(cfg.out).mkdir(parents=True, exist_ok=True)
+        (Path(cfg.out) / "runtime.json").write_text(
+            json.dumps({
+                "device": str(accelerator.device),
+                "processes": accelerator.num_processes,
+                "precision": cfg.precision,
+                "max_cuda_memory_mib": round(max_memory_mib, 2),
+                "train_samples": len(train_data),
+                "val_samples": len(val_data),
+            }, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    accelerator.print(
+        f"训练完成: train={len(train_data)} val={len(val_data)} "
+        f"best_macro_f1={best_score:.4f} max_cuda_memory={max_memory_mib:.0f}MiB out={cfg.out}"
+    )
+    accelerator.end_training()
 
 
 if __name__ == "__main__":

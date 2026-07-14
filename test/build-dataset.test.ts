@@ -6,11 +6,11 @@ import {
   charBudgetFor,
   packChunks,
   makeFallbackChunker,
-  parseList,
   buildSchema,
   mulberry32,
   seededShuffle,
   stratifiedSplit,
+  groupedStratifiedSplit,
   CHUNK_BUDGET,
   FALLBACK_BUDGET_CJK,
   FALLBACK_BUDGET_ASCII,
@@ -24,11 +24,13 @@ function mkRow(over: Partial<FTRow> = {}): FTRow {
     text: 't',
     title: 't',
     domain: 'd',
-    keep: 'keep',
-    qwl_layers: ['器'],
-    role: 'vendor',
-    seed_value: 'entity',
-    signal_domains: ['SDR-HF/VHF无线电'],
+    provider: 'consensus',
+    is_asset: true,
+    asset_type: 'software',
+    is_discovery: false,
+    discovery_type: null,
+    role: 'code_repo',
+    entity_name: 'Example',
     token_len: 1,
     char_len: 1,
     overflow: false,
@@ -168,54 +170,26 @@ describe('makeFallbackChunker', () => {
   });
 });
 
-describe('parseList', () => {
-  it('合法 JSON 数组返回 string[]', () => {
-    expect(parseList('["器","网"]')).toEqual(['器', '网']);
-  });
-  it('过滤掉非字符串元素', () => {
-    expect(parseList('["器", 1, true, null, "网"]')).toEqual(['器', '网']);
-  });
-  it('空串/null/undefined → []', () => {
-    expect(parseList(null)).toEqual([]);
-    expect(parseList(undefined)).toEqual([]);
-    expect(parseList('')).toEqual([]);
-  });
-  it('JSON 解析失败 → []', () => {
-    expect(parseList('not-json')).toEqual([]);
-  });
-  it('解析出非数组（对象/数字）→ []', () => {
-    expect(parseList('{"a":1}')).toEqual([]);
-    expect(parseList('123')).toEqual([]);
-  });
-});
-
 describe('buildSchema', () => {
   const rows: FTRow[] = [
-    mkRow({ keep: 'keep', qwl_layers: ['器', '网'], role: 'vendor', seed_value: 'entity', signal_domains: ['SDR-HF/VHF无线电'] }),
-    mkRow({ keep: 'drop_lowinfo', qwl_layers: ['器'], role: null, seed_value: 'dead_end', signal_domains: [] }),
-    mkRow({ keep: 'borderline', qwl_layers: ['云', '链'], role: 'academic', seed_value: 'hub', signal_domains: ['声波/声学', 'SDR-HF/VHF无线电'] }),
+    mkRow(),
+    mkRow({ is_asset: false, asset_type: null, is_discovery: true, discovery_type: 'directory', role: 'directory', entity_name: null }),
   ];
   const meta: ChunkMeta = { mode: 'bge-m3', budget: 8190, note: '测试' };
   const s = buildSchema(rows, meta);
 
-  it('single 维度：类目从数据来、已排序', () => {
-    expect(s.labels.keep).toEqual({ type: 'single', nullable: false, classes: ['borderline', 'drop_lowinfo', 'keep'] });
-    expect(s.labels.seed_value).toEqual({ type: 'single', nullable: false, classes: ['dead_end', 'entity', 'hub'] });
+  it('五个维度都是稳定 single 枚举', () => {
+    expect(s.labels.is_asset).toEqual({ type: 'single', nullable: false, classes: ['false', 'true'] });
+    expect(s.labels.is_discovery).toEqual({ type: 'single', nullable: false, classes: ['false', 'true'] });
+    expect(s.labels.asset_type.classes).toEqual(['instance', 'software']);
+    expect(s.labels.discovery_type.classes).toEqual(['blog', 'directory', 'forum']);
   });
-  it('role 标记 nullable:true，null 不进类目', () => {
+  it('asset/discovery type 与 role 标记 nullable:true', () => {
+    expect(s.labels.asset_type.nullable).toBe(true);
+    expect(s.labels.discovery_type.nullable).toBe(true);
     expect(s.labels.role.nullable).toBe(true);
-    expect(s.labels.role.classes).toEqual(['academic', 'vendor']);
-  });
-  it('multi 维度：去重 + 排序', () => {
-    expect(s.labels.qwl_layers.type).toBe('multi');
-    expect(s.labels.qwl_layers.classes).toEqual(['云', '器', '网', '链']);
-    expect(s.labels.signal_domains.classes).toEqual(['SDR-HF/VHF无线电', '声波/声学']);
-  });
-  it('multi-hot 与 classes 对齐（id = 下标）', () => {
-    const cls = s.labels.qwl_layers.classes;
-    const enc = (vals: string[]) => cls.map((c) => (vals.includes(c) ? 1 : 0));
-    expect(enc(['器', '网'])).toEqual([0, 1, 1, 0]);
-    expect(enc([])).toEqual([0, 0, 0, 0]);
+    expect(s.labels.role.classes).toContain('online_instance');
+    expect(s.labels.role.classes).toContain('other');
   });
   it('input 块记录分块字段', () => {
     expect(s.input.field).toBe('chunks');
@@ -255,47 +229,70 @@ describe('mulberry32 + seededShuffle', () => {
   });
 });
 
+describe('groupedStratifiedSplit', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({
+    id: i,
+    domain: `d${Math.floor(i / 3)}`,
+    label: i % 2 ? 'a' : 'b',
+  }));
+
+  it('keeps every domain entirely in train or val', () => {
+    const split = groupedStratifiedSplit(rows, (r) => r.domain, (r) => r.label, 20, 42);
+    const trainDomains = new Set(split.train.map((r) => r.domain));
+    const valDomains = new Set(split.val.map((r) => r.domain));
+    expect([...trainDomains].filter((domain) => valDomains.has(domain))).toEqual([]);
+    expect(split.train.length + split.val.length).toBe(rows.length);
+    expect(split.val.length).toBeGreaterThan(0);
+  });
+
+  it('is deterministic for the same seed', () => {
+    const a = groupedStratifiedSplit(rows, (r) => r.domain, (r) => r.label, 20, 7);
+    const b = groupedStratifiedSplit(rows, (r) => r.domain, (r) => r.label, 20, 7);
+    expect(a.val.map((r) => r.id)).toEqual(b.val.map((r) => r.id));
+  });
+});
+
 describe('stratifiedSplit', () => {
-  function splitByKeep(rows: FTRow[], valPct: number, seed: number) {
-    return stratifiedSplit(rows, (r) => r.keep, valPct, seed);
+  function splitByAsset(rows: FTRow[], valPct: number, seed: number) {
+    return stratifiedSplit(rows, (r) => String(r.is_asset), valPct, seed);
   }
   it('train/val 互斥且并集 = 原集合', () => {
     const rows = [
-      ...Array.from({ length: 20 }, (_, i) => mkRow({ id: `k${i}`, keep: 'keep' })),
-      ...Array.from({ length: 10 }, (_, i) => mkRow({ id: `d${i}`, keep: 'drop_lowinfo' })),
+      ...Array.from({ length: 20 }, (_, i) => mkRow({ id: `a${i}`, is_asset: true })),
+      ...Array.from({ length: 10 }, (_, i) => mkRow({ id: `n${i}`, is_asset: false, asset_type: null })),
     ];
-    const { train, val } = splitByKeep(rows, 10, 42);
+    const { train, val } = splitByAsset(rows, 10, 42);
     expect(train.length + val.length).toBe(rows.length);
     expect(new Set([...train, ...val].map((r) => r.id)).size).toBe(rows.length);
   });
   it('每组按比例切分（20 条 10% → val=2）', () => {
-    const rows = Array.from({ length: 20 }, (_, i) => mkRow({ id: `k${i}`, keep: 'keep' }));
-    expect(splitByKeep(rows, 10, 1).val.length).toBe(2);
+    const rows = Array.from({ length: 20 }, (_, i) => mkRow({ id: `a${i}`, is_asset: true }));
+    expect(splitByAsset(rows, 10, 1).val.length).toBe(2);
   });
   it('小组保护：单元素组不进 val', () => {
-    const { train, val } = splitByKeep([mkRow({ id: 'only', keep: 'borderline' })], 10, 1);
+    const { train, val } = splitByAsset([mkRow({ id: 'only' })], 10, 1);
     expect(train.length).toBe(1);
     expect(val.length).toBe(0);
   });
   it('两层各自的 val 占比符合预期', () => {
     const rows = [
-      ...Array.from({ length: 30 }, (_, i) => mkRow({ id: `k${i}`, keep: 'keep' })),
-      ...Array.from({ length: 10 }, (_, i) => mkRow({ id: `d${i}`, keep: 'drop_lowinfo' })),
+      ...Array.from({ length: 30 }, (_, i) => mkRow({ id: `a${i}`, is_asset: true })),
+      ...Array.from({ length: 10 }, (_, i) => mkRow({ id: `n${i}`, is_asset: false, asset_type: null })),
     ];
-    const { val } = splitByKeep(rows, 10, 42);
-    expect(val.filter((r) => r.keep === 'keep').length).toBe(3);
-    expect(val.filter((r) => r.keep === 'drop_lowinfo').length).toBe(1);
+    const { val } = splitByAsset(rows, 10, 42);
+    expect(val.filter((r) => r.is_asset).length).toBe(3);
+    expect(val.filter((r) => !r.is_asset).length).toBe(1);
   });
   it('同 seed 确定性', () => {
-    const rows = Array.from({ length: 50 }, (_, i) => mkRow({ id: `${i}`, keep: 'keep' }));
-    expect(splitByKeep(rows, 10, 42).val.map((r) => r.id)).toEqual(splitByKeep(rows, 10, 42).val.map((r) => r.id));
+    const rows = Array.from({ length: 50 }, (_, i) => mkRow({ id: `${i}` }));
+    expect(splitByAsset(rows, 10, 42).val.map((r) => r.id)).toEqual(splitByAsset(rows, 10, 42).val.map((r) => r.id));
   });
   it('不同 seed 选出的 val 集合通常不同', () => {
-    const rows = Array.from({ length: 50 }, (_, i) => mkRow({ id: `${i}`, keep: 'keep' }));
-    expect(splitByKeep(rows, 10, 1).val.map((r) => r.id)).not.toEqual(splitByKeep(rows, 10, 2).val.map((r) => r.id));
+    const rows = Array.from({ length: 50 }, (_, i) => mkRow({ id: `${i}` }));
+    expect(splitByAsset(rows, 10, 1).val.map((r) => r.id)).not.toEqual(splitByAsset(rows, 10, 2).val.map((r) => r.id));
   });
   it('valRatio=0 → val 为空', () => {
-    const rows = Array.from({ length: 10 }, (_, i) => mkRow({ id: `${i}`, keep: 'keep' }));
-    expect(splitByKeep(rows, 0, 1).val).toEqual([]);
+    const rows = Array.from({ length: 10 }, (_, i) => mkRow({ id: `${i}` }));
+    expect(splitByAsset(rows, 0, 1).val).toEqual([]);
   });
 });

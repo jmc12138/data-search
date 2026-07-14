@@ -30,7 +30,7 @@ const KEYWORDS_SCHEMA: Record<string, unknown> = {
 function deepseekEnv(): Record<string, string | undefined> {
   return {
     ...process.env,
-    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_BASE_URL: settings.DEEPSEEK_BASE_URL,
     ANTHROPIC_AUTH_TOKEN: settings.DEEPSEEK_API_KEY,
     ANTHROPIC_MODEL: 'deepseek-v4-pro[1m]',
     ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-v4-pro[1m]',

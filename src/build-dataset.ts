@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import pc from 'picocolors';
 import { settings } from './config.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
+import { ASSET_TYPES, DISCOVERY_TYPES, PAGE_ROLES, normalizeEntityName } from './taxonomy.js';
 
 /* ============================================================
- * 微调数据集构建：pages(正文) + page_labels(5 维标签) → bge-m3 微调数据集。
+ * 微调数据集构建：pages(正文) + page_labels(新 5 维标签) → embedding 模型微调数据集。
  * 输入：整页正文（不再字符截断），按 bge-m3 真 token 预算 + 句界切成 chunks[]。
  * 输出：5 维分类标签。训练侧对 chunks 逐块编码后 mean-pool → 5 个分类头。
  * 目标模型 bge-m3（XLM-RoBERTa，8192 token 编码器）。
@@ -37,11 +38,13 @@ export interface FTRow {
   text: string; // 全文（title + '\n' + body），未截断，source of truth；chunks.join('') === text
   title: string;
   domain: string;
-  keep: string;
-  qwl_layers: string[];
+  provider: string;
+  is_asset: boolean;
+  asset_type: string | null;
+  is_discovery: boolean;
+  discovery_type: string | null;
   role: string | null;
-  seed_value: string;
-  signal_domains: string[];
+  entity_name: string | null;
   token_len: number | null; // 全文 bge-m3 真 token 数；降级模式为 null
   char_len: number; // 全文字符数
   overflow: boolean; // n_chunks > 1：需要 pooling
@@ -255,36 +258,10 @@ export async function makeBgeChunker(): Promise<Chunker | null> {
   };
 }
 
-/** 把 DB 里的 JSON 数组字符串解析为 string[]；非法/空返回 []。 */
-export function parseList(v: string | null | undefined): string[] {
-  if (!v) return [];
-  try {
-    const p = JSON.parse(v);
-    if (!Array.isArray(p)) return [];
-    return p.filter((x): x is string => typeof x === 'string');
-  } catch {
-    return [];
-  }
-}
-
-/** 从样本派生 5 维 schema（类目从数据来、排序，保证 id 稳定）。 */
+/** 从样本派生新 5 维 schema。枚举固定，保证小样本/smoke 下 id 稳定。 */
 export function buildSchema(rows: FTRow[], meta: ChunkMeta): LabelSchema {
-  const single = (key: keyof FTRow, nullable = false): DimSpec => {
-    const set = new Set<string>();
-    for (const r of rows) {
-      const v = r[key];
-      if (typeof v === 'string') set.add(v);
-    }
-    return { type: 'single', nullable, classes: [...set].sort() };
-  };
-  const multi = (key: keyof FTRow): DimSpec => {
-    const set = new Set<string>();
-    for (const r of rows) {
-      const arr = r[key];
-      if (Array.isArray(arr)) for (const x of arr) if (typeof x === 'string') set.add(x);
-    }
-    return { type: 'multi', classes: [...set].sort() };
-  };
+  void rows;
+  const single = (classes: readonly string[], nullable = false): DimSpec => ({ type: 'single', nullable, classes: [...classes].sort() });
   return {
     input: {
       field: 'chunks',
@@ -293,16 +270,16 @@ export function buildSchema(rows: FTRow[], meta: ChunkMeta): LabelSchema {
       model_context_tokens: MODEL_CONTEXT_TOKENS,
       tokenization: meta.mode,
       short_page: 'token_len ≤ budget → chunks=[全文]，单次前向（与单块模型等价）。',
-      long_page: '多块 → 逐块 bge-m3 编码后 mean-pool（或 attention）得文档向量 → 5 个分类头。',
+      long_page: '多块 → 逐块 embedding 模型编码后 mean-pool 得文档向量 → 5 个分类头。',
       token_len_field: '全文 bge-m3 token 数；char-fallback 模式为 null。',
       note: meta.note,
     },
     labels: {
-      keep: single('keep'),
-      qwl_layers: multi('qwl_layers'),
-      role: single('role', true),
-      seed_value: single('seed_value'),
-      signal_domains: multi('signal_domains'),
+      is_asset: single(['false', 'true']),
+      asset_type: single(ASSET_TYPES, true),
+      is_discovery: single(['false', 'true']),
+      discovery_type: single(DISCOVERY_TYPES, true),
+      role: single(PAGE_ROLES, true),
     },
   };
 }
@@ -356,6 +333,100 @@ export function stratifiedSplit<T>(
   return { train, val };
 }
 
+export function groupedStratifiedSplit<T>(
+  rows: readonly T[],
+  groupFn: (r: T) => string,
+  keyFn: (r: T) => string,
+  valRatioPct: number,
+  seed: number,
+): { train: T[]; val: T[] } {
+  if (!rows.length || valRatioPct <= 0) return { train: [...rows], val: [] };
+  const ratio = Math.min(1, valRatioPct / 100);
+  const groups = new Map<string, T[]>();
+  const totalByKey = new Map<string, number>();
+  for (const row of rows) {
+    const group = groupFn(row);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(row);
+    const key = keyFn(row);
+    totalByKey.set(key, (totalByKey.get(key) ?? 0) + 1);
+  }
+  if (groups.size <= 1) return { train: [...rows], val: [] };
+
+  const entries = [...groups.entries()].map(([group, items]) => {
+    const byKey = new Map<string, number>();
+    for (const row of items) {
+      const key = keyFn(row);
+      byKey.set(key, (byKey.get(key) ?? 0) + 1);
+    }
+    return { group, items, byKey };
+  });
+  const score = (count: number, byKey: Map<string, number>): number => {
+    const sizeError = Math.abs(count - rows.length * ratio) / rows.length;
+    const labelError = [...totalByKey].reduce(
+      (sum, [key, total]) => sum + Math.abs((byKey.get(key) ?? 0) - total * ratio) / total,
+      0,
+    ) / Math.max(1, totalByKey.size);
+    return sizeError * 2 + labelError;
+  };
+
+  let best = new Set<string>();
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (let trial = 0; trial < 128; trial++) {
+    const selected = new Set<string>();
+    const order = seededShuffle(entries, mulberry32(seed + trial));
+    const selectedByKey = new Map<string, number>();
+    let selectedCount = 0;
+    for (const entry of order) {
+      const before = score(selectedCount, selectedByKey);
+      selectedCount += entry.items.length;
+      for (const [key, count] of entry.byKey) {
+        selectedByKey.set(key, (selectedByKey.get(key) ?? 0) + count);
+      }
+      if (score(selectedCount, selectedByKey) < before) {
+        selected.add(entry.group);
+      } else {
+        selectedCount -= entry.items.length;
+        for (const [key, count] of entry.byKey) {
+          selectedByKey.set(key, (selectedByKey.get(key) ?? 0) - count);
+        }
+      }
+    }
+    if (selected.size === 0) {
+      let candidate = entries[0];
+      let candidateScore = Number.POSITIVE_INFINITY;
+      for (const entry of entries) {
+        const oneScore = score(entry.items.length, entry.byKey);
+        if (oneScore < candidateScore) {
+          candidate = entry;
+          candidateScore = oneScore;
+        }
+      }
+      selected.add(candidate.group);
+      selectedCount = candidate.items.length;
+      for (const [key, count] of candidate.byKey) selectedByKey.set(key, count);
+    }
+    if (selected.size === groups.size) {
+      const removed = order[order.length - 1];
+      selected.delete(removed.group);
+      selectedCount -= removed.items.length;
+      for (const [key, count] of removed.byKey) {
+        selectedByKey.set(key, (selectedByKey.get(key) ?? 0) - count);
+      }
+    }
+    const currentScore = score(selectedCount, selectedByKey);
+    if (currentScore < bestScore) {
+      best = selected;
+      bestScore = currentScore;
+    }
+  }
+
+  return {
+    train: rows.filter((row) => !best.has(groupFn(row))),
+    val: rows.filter((row) => best.has(groupFn(row))),
+  };
+}
+
 /* ---------------- 主流程 ---------------- */
 
 interface Args {
@@ -366,6 +437,7 @@ interface Args {
   seed: number;
   limit: number; // 0 = 全部
   noTokenizer: boolean; // 强制字符降级
+  provider: string;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -377,6 +449,7 @@ function parseArgs(argv: string[]): Args {
     seed: 42,
     limit: 0,
     noTokenizer: false,
+    provider: 'consensus',
   };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -389,6 +462,7 @@ function parseArgs(argv: string[]): Args {
     } else if (t === '--seed') a.seed = parseNonNegInt(argv[++i], '--seed');
     else if (t === '--limit') a.limit = parseNonNegInt(argv[++i], '--limit');
     else if (t === '--no-tokenizer') a.noTokenizer = true;
+    else if (t === '--provider') a.provider = parseRequiredString(argv[++i], '--provider');
   }
   return a;
 }
@@ -398,11 +472,44 @@ interface RawRow {
   domain: string | null;
   title: string | null;
   text: string | null;
-  keep: string | null;
-  qwl_layers: string | null;
+  provider: string;
+  is_asset: number;
+  asset_type: string | null;
+  is_discovery: number;
+  discovery_type: string | null;
   role: string | null;
-  seed_value: string | null;
-  signal_domains: string | null;
+  entity_name: string | null;
+}
+
+interface PairedRawRow {
+  url_hash: string;
+  url: string;
+  domain: string | null;
+  title: string | null;
+  text: string | null;
+  g_is_asset: number;
+  g_asset_type: string | null;
+  g_is_discovery: number;
+  g_discovery_type: string | null;
+  g_role: string | null;
+  g_entity_name: string | null;
+  d_is_asset: number;
+  d_asset_type: string | null;
+  d_is_discovery: number;
+  d_discovery_type: string | null;
+  d_role: string | null;
+  d_entity_name: string | null;
+}
+
+interface DisagreementRow {
+  id: string;
+  url: string;
+  domain: string;
+  title: string;
+  text: string;
+  differing_fields: string[];
+  glm: Record<string, boolean | string | null>;
+  deepseek: Record<string, boolean | string | null>;
 }
 
 function buckets(values: number[], edges: Array<[string, number]>): Record<string, number> {
@@ -441,15 +548,83 @@ async function main(): Promise<void> {
   console.log(pc.dim(`  分块模式: ${chunker.mode}${chunker.mode === 'bge-m3' ? ` | 预算 ${args.budget} token/块` : ` | 预算 CJK ${FALLBACK_BUDGET_CJK}/ASCII ${FALLBACK_BUDGET_ASCII} 字符/块`}`));
 
   const db = new Database(args.db, { readonly: true }) as DB;
+  db.function('normalize_entity_name', { deterministic: true }, normalizeEntityName);
   const limitSql = args.limit > 0 ? `LIMIT ${args.limit}` : '';
-  const raw = db
-    .prepare(
-      `SELECT p.url_hash, p.domain, p.title, p.text, l.keep, l.qwl_layers, l.role, l.seed_value, l.signal_domains
-       FROM page_labels l JOIN pages p ON p.url_hash = l.url_hash
-       WHERE p.text IS NOT NULL AND length(p.text) > 0
+  const raw = args.provider === 'consensus'
+    ? db.prepare(
+      `SELECT p.url_hash, p.domain, p.title, p.text, 'consensus' AS provider,
+              g.is_asset, g.asset_type, g.is_discovery, g.discovery_type, g.role,
+              CASE WHEN normalize_entity_name(g.entity_name) = normalize_entity_name(d.entity_name)
+                   THEN g.entity_name ELSE NULL END AS entity_name
+       FROM pages p
+       JOIN page_labels g ON g.url_hash=p.url_hash AND g.provider='glm-5.2'
+       JOIN page_labels d ON d.url_hash=p.url_hash AND d.provider='deepseek-pro'
+       WHERE g.is_asset=d.is_asset
+         AND COALESCE(g.asset_type, '')=COALESCE(d.asset_type, '')
+         AND g.is_discovery=d.is_discovery
+         AND COALESCE(g.discovery_type, '')=COALESCE(d.discovery_type, '')
+         AND COALESCE(g.role, '')=COALESCE(d.role, '')
+         AND p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= 80
        ORDER BY p.url_hash ${limitSql}`,
-    )
-    .all() as RawRow[];
+    ).all() as RawRow[]
+    : db.prepare(
+      `SELECT p.url_hash, p.domain, p.title, p.text, l.provider,
+              l.is_asset, l.asset_type, l.is_discovery, l.discovery_type, l.role, l.entity_name
+       FROM page_labels l JOIN pages p ON p.url_hash = l.url_hash
+       WHERE l.provider = ? AND p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= 80
+       ORDER BY p.url_hash ${limitSql}`,
+    ).all(args.provider) as RawRow[];
+  const disagreements: DisagreementRow[] = args.provider === 'consensus'
+    ? (db.prepare(
+      `SELECT p.url_hash, p.url, p.domain, p.title, p.text,
+              g.is_asset g_is_asset, g.asset_type g_asset_type,
+              g.is_discovery g_is_discovery, g.discovery_type g_discovery_type,
+              g.role g_role, g.entity_name g_entity_name,
+              d.is_asset d_is_asset, d.asset_type d_asset_type,
+              d.is_discovery d_is_discovery, d.discovery_type d_discovery_type,
+              d.role d_role, d.entity_name d_entity_name
+       FROM pages p
+       JOIN page_labels g ON g.url_hash=p.url_hash AND g.provider='glm-5.2'
+       JOIN page_labels d ON d.url_hash=p.url_hash AND d.provider='deepseek-pro'
+       WHERE p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= 80
+       ORDER BY p.url_hash`,
+    ).all() as PairedRawRow[]).flatMap((row) => {
+      const glm = {
+        is_asset: Boolean(row.g_is_asset),
+        asset_type: row.g_asset_type,
+        is_discovery: Boolean(row.g_is_discovery),
+        discovery_type: row.g_discovery_type,
+        role: row.g_role,
+        entity_name: row.g_entity_name,
+      };
+      const deepseek = {
+        is_asset: Boolean(row.d_is_asset),
+        asset_type: row.d_asset_type,
+        is_discovery: Boolean(row.d_is_discovery),
+        discovery_type: row.d_discovery_type,
+        role: row.d_role,
+        entity_name: row.d_entity_name,
+      };
+      const differingFields = [
+        ...(glm.is_asset === deepseek.is_asset ? [] : ['is_asset']),
+        ...(glm.asset_type === deepseek.asset_type ? [] : ['asset_type']),
+        ...(glm.is_discovery === deepseek.is_discovery ? [] : ['is_discovery']),
+        ...(glm.discovery_type === deepseek.discovery_type ? [] : ['discovery_type']),
+        ...(glm.role === deepseek.role ? [] : ['role']),
+        ...(normalizeEntityName(glm.entity_name) === normalizeEntityName(deepseek.entity_name) ? [] : ['entity_name']),
+      ];
+      return differingFields.length ? [{
+        id: row.url_hash,
+        url: row.url,
+        domain: row.domain ?? '',
+        title: row.title ?? '',
+        text: row.text ?? '',
+        differing_fields: differingFields,
+        glm,
+        deepseek,
+      }] : [];
+    })
+    : [];
   db.close();
 
   const rows: FTRow[] = [];
@@ -473,11 +648,13 @@ async function main(): Promise<void> {
       text,
       title: (r.title ?? '').trim(),
       domain: (r.domain ?? '').trim(),
-      keep: r.keep ?? 'borderline',
-      qwl_layers: parseList(r.qwl_layers),
+      provider: r.provider,
+      is_asset: Boolean(r.is_asset),
+      asset_type: r.asset_type,
+      is_discovery: Boolean(r.is_discovery),
+      discovery_type: r.discovery_type,
       role: r.role && r.role.trim() ? r.role.trim() : null,
-      seed_value: r.seed_value ?? 'dead_end',
-      signal_domains: parseList(r.signal_domains),
+      entity_name: r.entity_name && r.entity_name.trim() ? r.entity_name.trim() : null,
       token_len: tokenLen,
       char_len: text.length,
       overflow: chunks.length > 1,
@@ -488,19 +665,28 @@ async function main(): Promise<void> {
   }
 
   if (!rows.length) {
-    console.error(pc.red('没有可用样本（pages 需有正文，page_labels 需已打标）。先跑 search + classify。'));
+    console.error(pc.red(`没有可用样本（pages 需有正文，page_labels 需已用 ${args.provider} 打标）。先跑 crawl-urls/search + classify。`));
     process.exit(1);
   }
 
   const schema = buildSchema(rows, meta);
-  const { train, val } = stratifiedSplit(rows, (r) => r.keep, args.valRatio, args.seed);
+  const labelKey = (r: FTRow) =>
+    `${r.is_asset}:${r.asset_type ?? 'null'}:${r.is_discovery}:${r.discovery_type ?? 'null'}:${r.role ?? 'null'}`;
+  const { train, val } = groupedStratifiedSplit(
+    rows,
+    (r) => r.domain || r.id,
+    labelKey,
+    args.valRatio,
+    args.seed,
+  );
 
   mkdirSync(args.out, { recursive: true });
-  const writeJsonl = (name: string, data: FTRow[]) =>
+  const writeJsonl = <T>(name: string, data: T[]) =>
     writeFileSync(join(args.out, name), data.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
   writeJsonl('all.jsonl', rows);
   writeJsonl('train.jsonl', train);
   writeJsonl('val.jsonl', val);
+  if (args.provider === 'consensus') writeJsonl('disagreements.jsonl', disagreements);
   writeFileSync(join(args.out, 'label2id.json'), JSON.stringify(schema, null, 2) + '\n', 'utf8');
 
   const distOf = (data: FTRow[], key: keyof FTRow) => {
@@ -508,7 +694,10 @@ async function main(): Promise<void> {
     for (const r of data) {
       const v = r[key];
       const items = Array.isArray(v) ? v : [v];
-      for (const it of items) if (typeof it === 'string') m.set(it, (m.get(it) ?? 0) + 1);
+      for (const it of items) {
+        if (typeof it === 'string') m.set(it, (m.get(it) ?? 0) + 1);
+        else if (typeof it === 'boolean') m.set(String(it), (m.get(String(it)) ?? 0) + 1);
+      }
     }
     return Object.fromEntries([...m.entries()].sort((a, b) => b[1] - a[1]));
   };
@@ -528,7 +717,15 @@ async function main(): Promise<void> {
     chunk_budget: meta.budget,
     val_ratio_pct: args.valRatio,
     seed: args.seed,
+    split: {
+      strategy: 'domain-grouped-stratified',
+      train_domains: new Set(train.map((r) => r.domain || r.id)).size,
+      val_domains: new Set(val.map((r) => r.domain || r.id)).size,
+      overlap_domains: [...new Set(train.map((r) => r.domain || r.id))]
+        .filter((domain) => new Set(val.map((r) => r.domain || r.id)).has(domain)).length,
+    },
     counts: { all: rows.length, train: train.length, val: val.length },
+    disagreements: disagreements.length,
     chunks: {
       n_chunks_dist: nchunkDist,
       overflow: rows.filter((r) => r.overflow).length,
@@ -537,11 +734,11 @@ async function main(): Promise<void> {
     char_len_buckets: buckets(rows.map((r) => r.char_len), CHAR_EDGES),
     token_len_buckets: realTokenLens.length ? buckets(realTokenLens, TOKEN_EDGES) : null,
     labels: {
-      keep: { classes: schema.labels.keep.classes, dist_all: distOf(rows, 'keep'), dist_train: distOf(train, 'keep'), dist_val: distOf(val, 'keep') },
-      qwl_layers: { classes: schema.labels.qwl_layers.classes, dist_all: distOf(rows, 'qwl_layers') },
+      is_asset: { classes: schema.labels.is_asset.classes, dist_all: distOf(rows, 'is_asset'), dist_train: distOf(train, 'is_asset'), dist_val: distOf(val, 'is_asset') },
+      asset_type: { classes: schema.labels.asset_type.classes, dist_all: distOf(rows, 'asset_type') },
+      is_discovery: { classes: schema.labels.is_discovery.classes, dist_all: distOf(rows, 'is_discovery') },
+      discovery_type: { classes: schema.labels.discovery_type.classes, dist_all: distOf(rows, 'discovery_type') },
       role: { classes: schema.labels.role.classes, dist_all: distOf(rows, 'role') },
-      seed_value: { classes: schema.labels.seed_value.classes, dist_all: distOf(rows, 'seed_value') },
-      signal_domains: { classes: schema.labels.signal_domains.classes, dist_all: distOf(rows, 'signal_domains') },
     },
   };
   writeFileSync(join(args.out, 'stats.json'), JSON.stringify(stats, null, 2) + '\n', 'utf8');
@@ -549,13 +746,13 @@ async function main(): Promise<void> {
 
   console.log(pc.cyan(`[dataset] 完成：样本 ${rows.length} → train ${train.length} / val ${val.length} | overflow ${stats.chunks.overflow} | 最多 ${stats.chunks.max_n_chunks} 块 | 模式 ${chunker.mode} | 输出 ${args.out}`));
   console.log(pc.dim(`  n_chunks 分布: ${JSON.stringify(stats.chunks.n_chunks_dist)}`));
-  console.log(pc.dim(`  keep 分布(all): ${JSON.stringify(stats.labels.keep.dist_all)}`));
-  console.log(pc.dim(`  类目数: keep ${schema.labels.keep.classes.length} / qwl ${schema.labels.qwl_layers.classes.length} / role ${schema.labels.role.classes.length} / seed ${schema.labels.seed_value.classes.length} / signal ${schema.labels.signal_domains.classes.length}`));
-  console.log(pc.dim(`  产物: all.jsonl train.jsonl val.jsonl label2id.json stats.json README.md`));
+  console.log(pc.dim(`  is_asset 分布(all): ${JSON.stringify(stats.labels.is_asset.dist_all)}`));
+  console.log(pc.dim(`  类目数: is_asset ${schema.labels.is_asset.classes.length} / asset_type ${schema.labels.asset_type.classes.length} / is_discovery ${schema.labels.is_discovery.classes.length} / discovery_type ${schema.labels.discovery_type.classes.length} / role ${schema.labels.role.classes.length}`));
+  console.log(pc.dim(`  产物: all.jsonl train.jsonl val.jsonl${args.provider === 'consensus' ? ' disagreements.jsonl' : ''} label2id.json stats.json README.md`));
 }
 
 function datasetReadme(stats: any, schema: LabelSchema): string {
-  return `# 微调数据集（bge-m3，5 维分类，分块版）
+  return `# 微调数据集（新网站分类，5 维分类，分块版）
 
 由 \`npm run dataset\` 从 \`pages\` + \`page_labels\` 生成。
 
@@ -569,26 +766,30 @@ function datasetReadme(stats: any, schema: LabelSchema): string {
 ## 输出（5 维）
 | 维度 | 类型 | 类目 |
 |---|---|---|
-| keep | single | ${schema.labels.keep.classes.join(' / ')} |
-| qwl_layers | multi | ${schema.labels.qwl_layers.classes.join(' / ')} |
+| is_asset | single(boolean) | ${schema.labels.is_asset.classes.join(' / ')} |
+| asset_type | single(nullable) | ${schema.labels.asset_type.classes.join(' / ')} |
+| is_discovery | single(boolean) | ${schema.labels.is_discovery.classes.join(' / ')} |
+| discovery_type | single(nullable) | ${schema.labels.discovery_type.classes.join(' / ')} |
 | role | single (nullable) | ${schema.labels.role.classes.join(' / ')} |
-| seed_value | single | ${schema.labels.seed_value.classes.join(' / ')} |
-| signal_domains | multi | ${schema.labels.signal_domains.classes.join(' / ')} |
 
 类目已排序，**id = 在 label2id.json 对应 classes 数组里的下标**。
 
 ## 编码
-- single：\`y = classes.indexOf(value)\`（role 为 null 时训练 mask 该样本的 role 头）
-- multi：\`y = classes.map(c => value.includes(c) ? 1 : 0)\`（multi-hot）
+- single：\`y = classes.indexOf(value)\`；boolean 转为 \`"true"\` / \`"false"\`。
+- nullable single：为 null 时训练 mask 该样本的对应头。
 
 ## 规模
-- 总 ${stats.counts.all} / train ${stats.counts.train} / val ${stats.counts.val}（按 keep 分层 ${stats.val_ratio_pct}%，seed ${stats.seed}）
+- 总 ${stats.counts.all} / train ${stats.counts.train} / val ${stats.counts.val}（按 domain 分组且近似保持 5 维组合分布，${stats.val_ratio_pct}%，seed ${stats.seed}）
+- train domain ${stats.split.train_domains} / val domain ${stats.split.val_domains} / domain overlap ${stats.split.overlap_domains}
+- 双模型有分歧、需人工复核：${stats.disagreements}（\`disagreements.jsonl\`，不进入 consensus train/val）
 - overflow（需 pooling）${stats.chunks.overflow} 页；n_chunks 分布 ${JSON.stringify(stats.chunks.n_chunks_dist)}
 - 字符长度分桶 ${JSON.stringify(stats.char_len_buckets)}${stats.token_len_buckets ? `\n- token 长度分桶 ${JSON.stringify(stats.token_len_buckets)}` : ''}
 
 ## 重跑
 \`\`\`bash
 npm run dataset -- --val-ratio 10 --seed 42
+npm run dataset -- --provider consensus      # 默认：只保留两模型五字段完全一致样本
+npm run dataset -- --provider deepseek-pro   # 也可生成单模型数据集
 npm run dataset -- --no-tokenizer      # 强制字符降级（无网/不装 tokenizer）
 \`\`\`
 `;
