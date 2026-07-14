@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStore } from '../src/storage/sqlite-store.js';
+import type { Store } from '../src/storage/store.js';
 import { normalizeUrl, urlHash } from '../src/normalize.js';
 import { applySchema } from '../src/storage/schema.js';
 import type { Page } from '../src/models.js';
@@ -25,6 +26,15 @@ function makePage(url: string, status: 'ok' | 'skipped', fetchedAt = new Date().
     status,
   };
 }
+
+describe('Store contract', () => {
+  it('exposes every operation used by the crawler, including lifecycle', () => {
+    const store: Store = freshStore();
+    expect(store.hashOf('https://example.com/')).toHaveLength(40);
+    expect(store.statusOf(store.hashOf('https://example.com/'))).toBeUndefined();
+    store.close();
+  });
+});
 
 describe('SqliteStore.statusOf', () => {
   it('未知 hash → undefined', () => {

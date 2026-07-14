@@ -109,6 +109,7 @@ class HierarchicalPageClassifier(nn.Module):
         document = self.dropout(self._pool_chunks(chunk_vectors, chunk_counts))
 
         is_asset = self.heads["is_asset"](document)
+        # Child heads see the parent prediction, but their loss must not update the parent head.
         asset_context = torch.cat([document, torch.softmax(is_asset.detach(), dim=-1)], dim=-1)
         is_discovery = self.heads["is_discovery"](document)
         discovery_context = torch.cat(

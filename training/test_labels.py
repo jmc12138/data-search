@@ -2,8 +2,10 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
-from training.labels import DIMS, NULL_VALUE, LabelMap, load_label2id, normalize_prediction
+from training.chunker import chunk_text, split_units
+from training.labels import DIMS, NULL_VALUE, PARENT_HEAD, LabelMap, load_label2id, normalize_prediction
 
 
 SCHEMA = {
@@ -56,6 +58,47 @@ class LabelMapTest(unittest.TestCase):
             },
         )
 
+
+
+class SharedContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.contract = json.loads(
+            (
+                Path(__file__).resolve().parents[1]
+                / "contracts"
+                / "label-contract.json"
+            ).read_text(encoding="utf-8")
+        )
+
+    def test_label_contract_matches_python_runtime_constants(self):
+        self.assertEqual(tuple(self.contract["dimensions"]), DIMS)
+        self.assertEqual(self.contract["null_value"], NULL_VALUE)
+        self.assertEqual(self.contract["boolean_classes"], ["false", "true"])
+        self.assertEqual(self.contract["parents"], PARENT_HEAD)
+        label_map = LabelMap({"labels": self.contract["labels"]})
+        self.assertEqual(label_map.dimensions, DIMS)
+        self.assertEqual(label_map.encode("is_asset", False), 0)
+        self.assertEqual(label_map.encode("is_asset", True), 1)
+        self.assertEqual(label_map.encode("asset_type", None), NULL_VALUE)
+
+    def test_shared_sentence_splitting_cases(self):
+        for case in self.contract["chunking"]["split_cases"]:
+            units = split_units(case["text"])
+            self.assertEqual(units, case["units"])
+            self.assertEqual("".join(units), case["text"])
+
+    def test_shared_non_oversize_packing_cases(self):
+        class CharacterTokenizer:
+            @staticmethod
+            def encode(text, add_special_tokens=False):
+                return list(text)
+
+        tokenizer = CharacterTokenizer()
+        for case in self.contract["chunking"]["pack_cases"]:
+            chunks = chunk_text(case["text"], tokenizer, case["budget"])
+            self.assertEqual(chunks, case["chunks"])
+            self.assertEqual("".join(chunks), case["text"])
 
 
 if __name__ == "__main__":

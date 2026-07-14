@@ -8,6 +8,7 @@ import { retrieveAndRank, type SeedUrl } from './search-agent.js';
 import { agenticExpand } from './agent-expand.js';
 import { audit } from './audit.js';
 import { SqliteStore } from './storage/sqlite-store.js';
+import type { Store } from './storage/store.js';
 import { savePageArtifacts } from './storage/files.js';
 import { ArgError, parseNonNegInt } from './args.js';
 import { proxychainsStatus, reexecWithProxychainsIfNeeded } from './proxychains.js';
@@ -19,7 +20,7 @@ function fatalMsg(e: unknown): string {
   return `致命错误: ${String(e)}`;
 }
 
-function openStore(): SqliteStore {
+function openStore(): Store {
   const store = new SqliteStore();
   store.init();
   return store;

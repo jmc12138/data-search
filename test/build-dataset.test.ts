@@ -6,10 +6,10 @@ import {
   charBudgetFor,
   packChunks,
   makeFallbackChunker,
+  makeBgeChunkerWithTokenizer,
   buildSchema,
   mulberry32,
   seededShuffle,
-  stratifiedSplit,
   groupedStratifiedSplit,
   CHUNK_BUDGET,
   FALLBACK_BUDGET_CJK,
@@ -131,6 +131,16 @@ describe('packChunks', () => {
     expect(chunks.join('')).toBe(units.join(''));
     for (const c of chunks) expect(c.length).toBeLessThanOrEqual(12);
   });
+  it('硬切后继续使用 token 计量，不混入字符长度', () => {
+    const result = packChunks(
+      ['abcdefghij', 'ZZ'],
+      [10, 2],
+      5,
+      () => ['abcdef', 'ghij'],
+      () => [3, 2],
+    );
+    expect(result.chunks).toEqual(['abcdef', 'ghijZZ']);
+  });
   it('join 还原是 packChunks 的不变式', () => {
     const units = splitUnits('Hello. World! This is a longer sentence that exceeds budget. Tail.');
     const { chunks } = packChunks(units, lensOf(units), 15, splitOver12);
@@ -167,6 +177,26 @@ describe('makeFallbackChunker', () => {
   });
   it('CHUNK_BUDGET 为 8000（留 ~192 余量到 8192）', () => {
     expect(CHUNK_BUDGET).toBe(8000);
+  });
+});
+
+
+
+describe('makeBgeChunkerWithTokenizer', () => {
+  it('uses the configured token budget instead of the default constant', () => {
+    const tokenizer = Object.assign(
+      (units: string[]) => ({
+        attention_mask: {
+          tolist: () => units.map((unit) => Array.from({ length: unit.length }, () => 1)),
+        },
+      }),
+      { encode: (text: string) => Array.from({ length: text.length }, (_, index) => index) },
+    );
+    const chunker = makeBgeChunkerWithTokenizer(tokenizer, 7);
+    const text = 'One. Two. Three.';
+    const result = chunker.chunk(text);
+    expect(result.chunks).toEqual(['One.', ' Two.', ' Three.']);
+    expect(result.chunks.join('')).toBe(text);
   });
 });
 
@@ -249,50 +279,5 @@ describe('groupedStratifiedSplit', () => {
     const a = groupedStratifiedSplit(rows, (r) => r.domain, (r) => r.label, 20, 7);
     const b = groupedStratifiedSplit(rows, (r) => r.domain, (r) => r.label, 20, 7);
     expect(a.val.map((r) => r.id)).toEqual(b.val.map((r) => r.id));
-  });
-});
-
-describe('stratifiedSplit', () => {
-  function splitByAsset(rows: FTRow[], valPct: number, seed: number) {
-    return stratifiedSplit(rows, (r) => String(r.is_asset), valPct, seed);
-  }
-  it('train/val 互斥且并集 = 原集合', () => {
-    const rows = [
-      ...Array.from({ length: 20 }, (_, i) => mkRow({ id: `a${i}`, is_asset: true })),
-      ...Array.from({ length: 10 }, (_, i) => mkRow({ id: `n${i}`, is_asset: false, asset_type: null })),
-    ];
-    const { train, val } = splitByAsset(rows, 10, 42);
-    expect(train.length + val.length).toBe(rows.length);
-    expect(new Set([...train, ...val].map((r) => r.id)).size).toBe(rows.length);
-  });
-  it('每组按比例切分（20 条 10% → val=2）', () => {
-    const rows = Array.from({ length: 20 }, (_, i) => mkRow({ id: `a${i}`, is_asset: true }));
-    expect(splitByAsset(rows, 10, 1).val.length).toBe(2);
-  });
-  it('小组保护：单元素组不进 val', () => {
-    const { train, val } = splitByAsset([mkRow({ id: 'only' })], 10, 1);
-    expect(train.length).toBe(1);
-    expect(val.length).toBe(0);
-  });
-  it('两层各自的 val 占比符合预期', () => {
-    const rows = [
-      ...Array.from({ length: 30 }, (_, i) => mkRow({ id: `a${i}`, is_asset: true })),
-      ...Array.from({ length: 10 }, (_, i) => mkRow({ id: `n${i}`, is_asset: false, asset_type: null })),
-    ];
-    const { val } = splitByAsset(rows, 10, 42);
-    expect(val.filter((r) => r.is_asset).length).toBe(3);
-    expect(val.filter((r) => !r.is_asset).length).toBe(1);
-  });
-  it('同 seed 确定性', () => {
-    const rows = Array.from({ length: 50 }, (_, i) => mkRow({ id: `${i}` }));
-    expect(splitByAsset(rows, 10, 42).val.map((r) => r.id)).toEqual(splitByAsset(rows, 10, 42).val.map((r) => r.id));
-  });
-  it('不同 seed 选出的 val 集合通常不同', () => {
-    const rows = Array.from({ length: 50 }, (_, i) => mkRow({ id: `${i}` }));
-    expect(splitByAsset(rows, 10, 1).val.map((r) => r.id)).not.toEqual(splitByAsset(rows, 10, 2).val.map((r) => r.id));
-  });
-  it('valRatio=0 → val 为空', () => {
-    const rows = Array.from({ length: 10 }, (_, i) => mkRow({ id: `${i}` }));
-    expect(splitByAsset(rows, 0, 1).val).toEqual([]);
   });
 });

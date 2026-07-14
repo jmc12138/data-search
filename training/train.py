@@ -7,7 +7,24 @@ import json
 import time
 from pathlib import Path
 
-from config import TrainConfig, seed_everything, set_hf_env
+try:
+    from .config import TrainConfig, seed_everything, set_hf_env
+    from .evaluation import evaluate_model
+    from .runtime import (
+        build_classifier,
+        build_tokenizer,
+        configure_training_model,
+        precision_dtype,
+    )
+except ImportError:
+    from config import TrainConfig, seed_everything, set_hf_env
+    from evaluation import evaluate_model
+    from runtime import (
+        build_classifier,
+        build_tokenizer,
+        configure_training_model,
+        precision_dtype,
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -50,7 +67,10 @@ def apply_overrides(cfg: TrainConfig, args: argparse.Namespace) -> TrainConfig:
 
 def class_weights(dataset, label_map, strategy: str):
     import torch
-    from labels import NULL_VALUE
+    try:
+        from .labels import NULL_VALUE
+    except ImportError:
+        from labels import NULL_VALUE
 
     if strategy == "none":
         return None
@@ -70,29 +90,7 @@ def class_weights(dataset, label_map, strategy: str):
 
 
 def evaluate(model, loader, accelerator, dimensions):
-    import numpy as np
-    import torch
-    from metrics import compute_metrics
-
-    model.eval()
-    predictions = {dim: [] for dim in dimensions}
-    targets = {dim: [] for dim in dimensions}
-    losses = []
-    with torch.no_grad():
-        for batch in loader:
-            logits = model(
-                batch["input_ids"].to(accelerator.device),
-                batch["attention_mask"].to(accelerator.device),
-                batch["chunk_counts"].to(accelerator.device),
-            )
-            for dim in dimensions:
-                pred = logits[dim].argmax(-1)
-                truth = batch["targets"][dim]
-                predictions[dim].append(pred.cpu().numpy())
-                targets[dim].append(truth.cpu().numpy())
-    merged_predictions = {dim: np.concatenate(values) for dim, values in predictions.items()}
-    merged_targets = {dim: np.concatenate(values) for dim, values in targets.items()}
-    return compute_metrics(merged_predictions, merged_targets), losses
+    return evaluate_model(model, loader, accelerator.device, dimensions)
 
 
 def save_best(model, accelerator, cfg: TrainConfig, label_map, metrics: dict) -> None:
@@ -101,6 +99,7 @@ def save_best(model, accelerator, cfg: TrainConfig, label_map, metrics: dict) ->
     out = Path(cfg.out)
     out.mkdir(parents=True, exist_ok=True)
     unwrapped = accelerator.unwrap_model(model)
+    # The checkpoint is intentionally a trainable-only artifact; config + base model reconstruct the rest.
     trainable = {
         name: parameter.detach().cpu()
         for name, parameter in unwrapped.named_parameters()
@@ -130,14 +129,18 @@ def main() -> None:
     import torch
     from accelerate import Accelerator
     from accelerate.utils import DistributedDataParallelKwargs
-    from peft import LoraConfig, TaskType, get_peft_model
     from torch.optim import AdamW
     from torch.utils.data import DataLoader
-    from transformers import AutoTokenizer, get_cosine_schedule_with_warmup
+    from transformers import get_cosine_schedule_with_warmup
 
-    from data import PageCollator, PageDataset, TokenBudgetBatchSampler, sample_shapes
-    from labels import load_label2id
-    from model import HierarchicalPageClassifier, hierarchical_loss
+    try:
+        from .data import PageCollator, PageDataset, TokenBudgetBatchSampler, sample_shapes
+        from .labels import load_label2id
+        from .model import hierarchical_loss
+    except ImportError:
+        from data import PageCollator, PageDataset, TokenBudgetBatchSampler, sample_shapes
+        from labels import load_label2id
+        from model import hierarchical_loss
 
     accelerator = Accelerator(
         mixed_precision=cfg.precision,
@@ -147,13 +150,7 @@ def main() -> None:
         ],
     )
     label_map = load_label2id(cfg.label2id)
-    tokenizer = AutoTokenizer.from_pretrained(
-        cfg.model_name,
-        trust_remote_code=cfg.trust_remote_code,
-        local_files_only=True,
-    )
-    if tokenizer.pad_token_id is None:
-        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer = build_tokenizer(cfg)
 
     train_data = PageDataset(
         cfg.train, tokenizer, label_map, cfg.max_chunks, cfg.max_seq_len,
@@ -181,35 +178,9 @@ def main() -> None:
         num_workers=cfg.num_workers,
     )
 
-    dtype = torch.bfloat16 if cfg.precision == "bf16" else (
-        torch.float16 if cfg.precision == "fp16" else None
-    )
-    model = HierarchicalPageClassifier(
-        cfg.model_name,
-        label_map.num_classes(),
-        cfg.head_hidden,
-        cfg.head_dropout,
-        cfg.token_pooling,
-        cfg.chunk_pooling,
-        cfg.trust_remote_code,
-        cfg.attention_impl,
-        dtype,
-    )
-    if cfg.mode == "frozen":
-        model.freeze_encoder()
-    elif cfg.mode == "lora":
-        model.encoder = get_peft_model(
-            model.encoder,
-            LoraConfig(
-                task_type=TaskType.FEATURE_EXTRACTION,
-                r=cfg.lora_r,
-                lora_alpha=cfg.lora_alpha,
-                lora_dropout=cfg.lora_dropout,
-                target_modules=list(cfg.lora_targets),
-            ),
-        )
-    if cfg.gradient_checkpointing:
-        model.enable_gradient_checkpointing()
+    dtype = precision_dtype(torch, cfg.precision)
+    model = build_classifier(cfg, label_map, dtype)
+    configure_training_model(model, cfg)
 
     encoder_parameters = [
         parameter for parameter in model.encoder.parameters() if parameter.requires_grad

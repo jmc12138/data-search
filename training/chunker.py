@@ -1,13 +1,13 @@
-"""build-dataset.ts 的 splitUnits + packChunks 的 Python 复刻（predict.py 用）。
+"""推理侧句界与 token 预算分块（predict.py 用）。
 
 训练数据的 chunks 已经在 jsonl 里预算好了，这里只在**推理新文本**时用。
 目标：把整页正文按句界 + bge-m3 token 预算（≤budget，留余量给 <s></s>）切成块，
-每块单独 encode 后 mean-pool。与训练侧约定一致。
+每块单独 encode 后 mean-pool。共同句界/贪心不变量由 contracts/label-contract.json 验证；\n超长单句使用 tokenizer-aware 二分，和 TypeScript 的字符安全切分策略有意不同。
 """
 from __future__ import annotations
 import re
 
-# 句界切分（与 build-dataset.ts splitUnits 完全一致）：
+# 句界规则由跨语言 fixture 锁定：
 #   换行 / CJK 。！？ 之后；或 ASCII .!? 之后且后接空白（避免切 3.14 / v1.2）。
 _SPLIT_RE = re.compile(r"(?<=[\n。！？])|(?<=[.!?])(?=\s)")
 
@@ -45,7 +45,7 @@ def _hard_split(tokenizer, unit: str, budget: int) -> list[str]:
 
 
 def chunk_text(text: str, tokenizer, budget: int = 8000) -> list[str]:
-    """整页正文 → 句界 + token 预算打包的块（贪心）。等价 build-dataset 的 chunker。"""
+    """整页正文 → 句界 + token 预算贪心打包；超长单句按 Python 策略硬切。"""
     if not text:
         return []
     units = split_units(text)

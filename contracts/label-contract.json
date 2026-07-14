@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "dimensions": [
+    "is_asset",
+    "asset_type",
+    "is_discovery",
+    "discovery_type",
+    "role"
+  ],
+  "null_value": -100,
+  "boolean_classes": ["false", "true"],
+  "parents": {
+    "asset_type": "is_asset",
+    "discovery_type": "is_discovery"
+  },
+  "labels": {
+    "is_asset": {
+      "type": "single",
+      "nullable": false,
+      "classes": ["false", "true"]
+    },
+    "asset_type": {
+      "type": "single",
+      "nullable": true,
+      "classes": ["instance", "software"]
+    },
+    "is_discovery": {
+      "type": "single",
+      "nullable": false,
+      "classes": ["false", "true"]
+    },
+    "discovery_type": {
+      "type": "single",
+      "nullable": true,
+      "classes": ["blog", "directory", "forum"]
+    },
+    "role": {
+      "type": "single",
+      "nullable": true,
+      "classes": [
+        "article",
+        "code_repo",
+        "directory",
+        "documentation",
+        "forum",
+        "online_instance",
+        "org_gov",
+        "other",
+        "paper",
+        "shop",
+        "vendor_page"
+      ]
+    }
+  },
+  "chunking": {
+    "common_invariants": [
+      "split units preserve every character",
+      "non-oversize units are greedily packed without reordering",
+      "each implementation measures a packed block in tokenizer units"
+    ],
+    "hard_split": "Runtime-specific: TypeScript uses bounded character pieces then remeasures tokens; Python uses tokenizer-aware binary search.",
+    "split_cases": [
+      {
+        "text": "",
+        "units": []
+      },
+      {
+        "text": "第一句。第二句！最后？",
+        "units": ["第一句。", "第二句！", "最后？"]
+      },
+      {
+        "text": "Version 3.14 stays. Next sentence!",
+        "units": ["Version 3.14 stays.", " Next sentence!"]
+      },
+      {
+        "text": "line one\nline two",
+        "units": ["line one\n", "line two"]
+      }
+    ],
+    "pack_cases": [
+      {
+        "text": "One. Two. Three.",
+        "budget": 7,
+        "chunks": ["One.", " Two.", " Three."]
+      },
+      {
+        "text": "短句。再来。",
+        "budget": 5,
+        "chunks": ["短句。", "再来。"]
+      }
+    ]
+  }
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { runConcurrent } from '../src/llm.js';
+import { UsageTracker, runConcurrent } from '../src/llm.js';
 
 describe('runConcurrent - concurrency 参数 (A1)', () => {
   it('传入 concurrency 时，最大并行数不超过该值', async () => {
@@ -36,5 +36,35 @@ describe('runConcurrent - concurrency 参数 (A1)', () => {
     const tasks = Array.from({ length: 6 }, (_, i) => async () => i * 2);
     const res = await runConcurrent(tasks);
     expect(res).toEqual([0, 2, 4, 6, 8, 10]);
+  });
+});
+
+
+describe('UsageTracker', () => {
+  it('isolates run-scoped usage, calculates cost, and resets explicitly', () => {
+    const first = new UsageTracker();
+    const second = new UsageTracker();
+    first.add('pro', {
+      prompt_tokens: 1_000_000,
+      completion_tokens: 1_000_000,
+      prompt_cache_hit_tokens: 12,
+    });
+    expect(first.snapshot()).toMatchObject({
+      proIn: 1_000_000,
+      proOut: 1_000_000,
+      cacheHits: 12,
+      calls: 1,
+    });
+    expect(first.estimatedCostUsd().pro).toBeCloseTo(1.3);
+    expect(second.snapshot().calls).toBe(0);
+    first.reset();
+    expect(first.snapshot()).toEqual({
+      flashIn: 0,
+      flashOut: 0,
+      proIn: 0,
+      proOut: 0,
+      cacheHits: 0,
+      calls: 0,
+    });
   });
 });
