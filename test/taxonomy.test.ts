@@ -3,8 +3,6 @@ import {
   ASSET_TYPES,
   DISCOVERY_TYPES,
   PAGE_ROLES,
-  emptyPageLabel,
-  isDrop,
   normalizePageLabel,
 } from '../src/taxonomy.js';
 
@@ -40,7 +38,7 @@ describe('网站分类 taxonomy', () => {
     });
   });
 
-  it('资产名去空白，drop 只由两个布尔维度派生', () => {
+  it('资产名去空白', () => {
     const label = normalizePageLabel({
       is_asset: true,
       asset_type: 'instance',
@@ -52,7 +50,5 @@ describe('网站分类 taxonomy', () => {
       evidence: 'x',
     });
     expect(label.entity_name).toBe('SatNOGS');
-    expect(isDrop(label)).toBe(false);
-    expect(isDrop(emptyPageLabel())).toBe(true);
   });
 });

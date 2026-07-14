@@ -63,7 +63,3 @@ export function emptyPageLabel(): PageLabel {
     evidence: '无实质正文（空页、抓取失败或被拦截），不根据标题或域名推断',
   };
 }
-
-export function isDrop(label: Pick<PageLabel, 'is_asset' | 'is_discovery'>): boolean {
-  return !label.is_asset && !label.is_discovery;
-}

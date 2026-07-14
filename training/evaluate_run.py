@@ -16,18 +16,26 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    import numpy as np
-    import torch
     from torch.utils.data import DataLoader
 
-    from data import (
-        PageCollator,
-        PageDataset,
-        TokenBudgetBatchSampler,
-        sample_shapes,
-    )
-    from metrics import compute_metrics
-    from predict import load_run
+    try:
+        from .data import (
+            PageCollator,
+            PageDataset,
+            TokenBudgetBatchSampler,
+            sample_shapes,
+        )
+        from .evaluation import evaluate_model
+        from .predict import load_run
+    except ImportError:
+        from data import (
+            PageCollator,
+            PageDataset,
+            TokenBudgetBatchSampler,
+            sample_shapes,
+        )
+        from evaluation import evaluate_model
+        from predict import load_run
 
     args = parse_args()
     cfg, label_map, tokenizer, model, device = load_run(args.run)
@@ -52,29 +60,11 @@ def main() -> None:
         collate_fn=PageCollator(tokenizer.pad_token_id),
         num_workers=cfg.num_workers,
     )
-    predictions = {dim: [] for dim in label_map.dimensions}
-    targets = {dim: [] for dim in label_map.dimensions}
-    with torch.no_grad():
-        for batch in loader:
-            logits = model(
-                batch["input_ids"].to(device),
-                batch["attention_mask"].to(device),
-                batch["chunk_counts"].to(device),
-            )
-            for dim in label_map.dimensions:
-                predictions[dim].append(
-                    logits[dim].argmax(-1).cpu().numpy()
-                )
-                targets[dim].append(batch["targets"][dim].numpy())
-    metrics = compute_metrics(
-        {
-            dim: np.concatenate(values)
-            for dim, values in predictions.items()
-        },
-        {
-            dim: np.concatenate(values)
-            for dim, values in targets.items()
-        },
+    metrics, _ = evaluate_model(
+        model,
+        loader,
+        device,
+        label_map.dimensions,
     )
     result = {
         "run": args.run,

@@ -15,7 +15,6 @@ const EnvSchema = z.object({
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
   NO_PROXY: z.string().default('localhost,127.0.0.1,api.deepseek.com,open.bigmodel.cn'),
-  EMBEDDING_MODEL_PATH: z.string().default('/models/bge-m3'),
 });
 const env = EnvSchema.parse(process.env);
 
@@ -28,8 +27,6 @@ export const config = {
 
   // ---- 智谱 GLM（走 Anthropic 兼容端点，coding plan 覆盖 glm-5.2，国内直连）----
   ZHIPU_MODEL: 'glm-5.2', // 智谱 GLM-5.2
-  // 打标签默认让两个 provider 各跑一次。CLI `classify --model <provider|both>` 可覆盖。
-  LABEL_PROVIDERS: ['glm-5.2', 'deepseek-pro'],
   LABEL_CONCURRENCY: {
     'glm-5.2': 5,
     'deepseek-pro': 500,
@@ -79,5 +76,3 @@ export const config = {
 
 /** 合并：env 凭证 + config 常量。代码用 settings.XXX 访问。 */
 export const settings = { ...env, ...config };
-
-export type Settings = typeof settings;

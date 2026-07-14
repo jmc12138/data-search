@@ -1,12 +1,13 @@
 import Database from 'better-sqlite3';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import pc from 'picocolors';
 import { settings } from './config.js';
 import { LABEL_FIELDS, normalizeEntityName, type LabelField } from './taxonomy.js';
 import { ArgError, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
+import { isMainModule } from './main-module.js';
+import { MIN_BODY_CHARS } from './runtime-constants.js';
 
 interface LabelSide {
   is_asset: boolean;
@@ -269,7 +270,7 @@ function loadRows(db: InstanceType<typeof Database>): ComparisonRow[] {
       glm: side(x, 'g'),
       deepseek: side(x, 'd'),
     }))
-    .filter((row) => row.text.replace(/\s+/g, ' ').trim().length >= 80);
+    .filter((row) => row.text.replace(/\s+/g, ' ').trim().length >= MIN_BODY_CHARS);
 }
 
 async function main(): Promise<void> {
@@ -292,7 +293,7 @@ async function main(): Promise<void> {
   const allPages = db.prepare('SELECT status, text FROM pages').all() as CoverageRaw[];
   const fetchOk = allPages.filter((row) => row.status === 'ok');
   const classifiable = fetchOk.filter(
-    (row) => (row.text ?? '').replace(/\s+/g, ' ').trim().length >= 80,
+    (row) => (row.text ?? '').replace(/\s+/g, ' ').trim().length >= MIN_BODY_CHARS,
   ).length;
   const report = compareRows(loadRows(db), 20, {
     input_total: allPages.length,
@@ -309,7 +310,7 @@ async function main(): Promise<void> {
   console.log(pc.green(`[compare-labels] paired=${report.paired} exact=${pct(report.exact_five.rate)} → ${mdPath}`));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(pc.red(e instanceof Error ? e.message : String(e)));
     process.exit(1);

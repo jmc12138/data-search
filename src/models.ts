@@ -28,12 +28,3 @@ export interface Page {
   status: 'ok' | 'skipped';
   skipReason?: string;
 }
-
-/** 业务注册表项（canonical + 别名 + 来源）。 */
-export interface BusinessEntry {
-  canonical: string;
-  displayName: string;
-  aliases: string[];
-  source: 'seed' | 'discovered';
-}
-// 注：BusinessEntry/businesses 表已随 analyzer/eval 删除而废弃，保留类型定义供未来可能的业务归并用。

@@ -121,6 +121,7 @@ class TokenBudgetBatchSampler(Sampler[list[int]]):
             n_chunks, length = self.shapes[index]
             next_chunks = chunks + n_chunks
             next_max = max(max_len, length)
+            # Padding cost is total chunks in the batch times its longest chunk.
             next_cost = next_chunks * next_max
             if current and (next_cost > self.max_tokens or len(current) >= self.max_docs):
                 batches.append(current)
