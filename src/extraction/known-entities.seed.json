@@ -1,0 +1,66 @@
+[
+  {
+    "canonical": "KiwiSDR",
+    "kind": "software",
+    "layer": "器",
+    "aliases": ["Kiwi SDR", "kiwisdr"],
+    "description": "基于 BeagleBone 的网络化短波 SDR 接收机，带 WebSDR 界面",
+    "homepage": "https://kiwisdr.com",
+    "vendor_or_org": "kiwisdr.com"
+  },
+  {
+    "canonical": "OpenWebRX",
+    "kind": "software",
+    "layer": "器",
+    "aliases": ["Open WebRX", "openwebrx"],
+    "description": "开源多模式 SDR Web 接收机软件",
+    "homepage": "https://www.openwebrx.de"
+  },
+  {
+    "canonical": "OpenWebRX+",
+    "kind": "implementation",
+    "layer": "器",
+    "aliases": ["OpenWebRX Plus", "owrx+"],
+    "description": "OpenWebRX 的社区增强分支",
+    "homepage": "https://www.openwebrx.de"
+  },
+  {
+    "canonical": "WebSDR",
+    "kind": "software",
+    "layer": "器",
+    "aliases": ["Web SDR", "websdr.org"],
+    "description": "在线共享短波接收机网络与软件（PA3FWM）",
+    "homepage": "http://www.websdr.org"
+  },
+  {
+    "canonical": "PhantomSDR",
+    "kind": "software",
+    "layer": "器",
+    "aliases": ["Phantom SDR", "PhantomSDR-Plus", "PhantomSDR+"],
+    "description": "高性能宽带 Web SDR 频谱接收机",
+    "homepage": "https://github.com/PhantomSDR/PhantomSDR"
+  },
+  {
+    "canonical": "Web-888",
+    "kind": "hardware",
+    "layer": "器",
+    "aliases": ["Web888", "RX-888 Web", "web-888 sdr"],
+    "description": "基于 RX-888 的一体化 Web SDR 设备"
+  },
+  {
+    "canonical": "SatNOGS",
+    "kind": "service",
+    "layer": "网",
+    "aliases": ["Satellite Networked Open Ground Station", "satnogs.org"],
+    "description": "开源卫星地面站网络与调度平台",
+    "homepage": "https://satnogs.org"
+  },
+  {
+    "canonical": "SDR.hu",
+    "kind": "service",
+    "layer": "网",
+    "aliases": ["sdr.hu"],
+    "description": "（已停运的）KiwiSDR/OpenWebRX 在线接收机目录",
+    "homepage": "https://sdr.hu"
+  }
+]

@@ -84,3 +84,66 @@ CREATE TABLE IF NOT EXISTS crawl_frontier (
 );
 CREATE INDEX IF NOT EXISTS idx_frontier_dispatch ON crawl_frontier(status, priority DESC);
 CREATE INDEX IF NOT EXISTS idx_frontier_domain   ON crawl_frontier(domain, status);
+
+-- 有价值页(is_asset∨is_discovery)的 deepseek-v4-flash 结构化抽取。见 docs 方案 §9.1。
+CREATE TABLE IF NOT EXISTS page_extractions (
+  url_hash              TEXT PRIMARY KEY,
+  summary               TEXT,
+  primary_topic         TEXT,
+  language              TEXT,
+  assets_json           TEXT,          -- JSON 数组：相关资产/实例/软件
+  discovery_json        TEXT,          -- JSON 对象：涉及的软件/实现/业务/协议
+  related_urls_json     TEXT,          -- JSON 数组：回灌 frontier 的相关链接
+  keywords_json         TEXT,          -- JSON 数组
+  extraction_confidence REAL,
+  model                 TEXT,
+  extracted_at          TEXT
+);
+
+-- 全局实体注册表：软件/实现/协议/硬件/组织/服务/产品的唯一 canonical 条目。见 §9.2。
+CREATE TABLE IF NOT EXISTS entities (
+  entity_id       TEXT PRIMARY KEY,    -- canonical 归一后的稳定 id
+  canonical       TEXT NOT NULL,       -- 规范名（KiwiSDR）
+  kind            TEXT NOT NULL,       -- software|implementation|protocol|hardware|org|service|product
+  layer           TEXT,                -- 器|网|链|云
+  aliases         TEXT,                -- JSON 数组：已知别名/写法
+  description     TEXT,
+  homepage        TEXT,
+  vendor_or_org   TEXT,
+  favicon_hash    TEXT,                -- 供互联网测绘（FOFA/Shodan）
+  instance_count  INTEGER DEFAULT 0,
+  mention_count   INTEGER DEFAULT 0,
+  needs_review    INTEGER DEFAULT 0,   -- 低置信/歧义新建，待人工确认
+  first_seen_page TEXT,
+  updated_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_entities_kind ON entities(kind);
+
+CREATE TABLE IF NOT EXISTS entity_aliases (   -- surface → entity_id，实体归并用
+  alias_norm TEXT PRIMARY KEY,               -- normalizeEntityName 后的键
+  entity_id  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS page_entities (    -- 页 ↔ 实体 多对多
+  url_hash     TEXT NOT NULL,
+  entity_id    TEXT NOT NULL,
+  kind         TEXT,
+  role_in_page TEXT,
+  confidence   REAL,
+  PRIMARY KEY (url_hash, entity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_page_entities_entity ON page_entities(entity_id);
+
+CREATE TABLE IF NOT EXISTS asset_instances (  -- 具体活体实例（隶属某软件实体）
+  instance_id   TEXT PRIMARY KEY,
+  entity_id     TEXT,
+  url           TEXT,
+  host          TEXT,
+  location      TEXT,
+  freq_bands    TEXT,                  -- JSON 数组
+  online_status TEXT,
+  source        TEXT,                  -- extract|directory|survey
+  first_seen    TEXT,
+  updated_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_asset_instances_entity ON asset_instances(entity_id);

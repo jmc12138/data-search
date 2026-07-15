@@ -1,0 +1,301 @@
+import Database from 'better-sqlite3';
+import { normalizeEntityName } from '../taxonomy.js';
+import { urlHash } from '../normalize.js';
+import type { EntityKind, PageExtraction } from './schema.js';
+
+type DB = InstanceType<typeof Database>;
+
+export interface EntitySeed {
+  canonical: string;
+  kind: EntityKind;
+  layer?: string | null;
+  aliases?: string[];
+  description?: string | null;
+  homepage?: string | null;
+  vendor_or_org?: string | null;
+  favicon_hash?: string | null;
+}
+
+export interface EntityRow {
+  entity_id: string;
+  canonical: string;
+  kind: string;
+  layer: string | null;
+  aliases: string | null;
+  description: string | null;
+  homepage: string | null;
+  vendor_or_org: string | null;
+  favicon_hash: string | null;
+  instance_count: number;
+  mention_count: number;
+  needs_review: number;
+}
+
+export interface ResolveInput {
+  surface: string;
+  canonical: string | null;
+  kind: EntityKind;
+  layer?: string | null;
+  confidence?: number;
+}
+
+export interface ResolveResult {
+  entityId: string;
+  created: boolean;
+}
+
+/** entity_id：kind + canonical 归一后的稳定 id（避免不同 kind 归一后撞名，如 OpenWebRX/OpenWebRX+）。 */
+export function entityIdOf(canonical: string, kind: EntityKind): string {
+  return `${kind}:${normalizeEntityName(canonical)}`;
+}
+
+/** 归一化编辑距离相似度 [0,1]，用于近似归并（保守阈值，避免注册表噪声）。 */
+export function similarityRatio(a: string, b: string): number {
+  if (a === b) return 1;
+  if (!a.length || !b.length) return 0;
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, (_, i) => [i, ...Array<number>(n).fill(0)]);
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return 1 - dp[m][n] / Math.max(m, n);
+}
+
+const MERGE_THRESHOLD = 0.9;
+
+/**
+ * 全局实体注册表：把每页抽取的 mentioned_entities/assets 归并到唯一 canonical，
+ * 增量维护 entities / entity_aliases / page_entities / asset_instances，并落 page_extractions。
+ */
+export class EntityRegistry {
+  private readonly aliasGet: ReturnType<DB['prepare']>;
+  private readonly aliasPut: ReturnType<DB['prepare']>;
+  private readonly entityGet: ReturnType<DB['prepare']>;
+  private readonly entityByKind: ReturnType<DB['prepare']>;
+  private readonly entityInsert: ReturnType<DB['prepare']>;
+  private readonly entityBumpMention: ReturnType<DB['prepare']>;
+  private readonly entityBumpInstance: ReturnType<DB['prepare']>;
+  private readonly entityFill: ReturnType<DB['prepare']>;
+  private readonly pageEntityPut: ReturnType<DB['prepare']>;
+  private readonly instancePut: ReturnType<DB['prepare']>;
+  private readonly extractionPut: ReturnType<DB['prepare']>;
+
+  constructor(private readonly db: DB) {
+    this.aliasGet = db.prepare('SELECT entity_id FROM entity_aliases WHERE alias_norm = ?');
+    this.aliasPut = db.prepare('INSERT OR IGNORE INTO entity_aliases (alias_norm, entity_id) VALUES (@alias_norm, @entity_id)');
+    this.entityGet = db.prepare('SELECT * FROM entities WHERE entity_id = ?');
+    this.entityByKind = db.prepare('SELECT entity_id, canonical FROM entities WHERE kind = ?');
+    this.entityInsert = db.prepare(
+      `INSERT OR IGNORE INTO entities
+        (entity_id, canonical, kind, layer, aliases, description, homepage, vendor_or_org,
+         favicon_hash, instance_count, mention_count, needs_review, first_seen_page, updated_at)
+       VALUES (@entity_id, @canonical, @kind, @layer, @aliases, @description, @homepage, @vendor_or_org,
+         @favicon_hash, @instance_count, @mention_count, @needs_review, @first_seen_page, @updated_at)`,
+    );
+    this.entityBumpMention = db.prepare(
+      'UPDATE entities SET mention_count = mention_count + 1, updated_at = @now WHERE entity_id = @entity_id',
+    );
+    this.entityBumpInstance = db.prepare(
+      'UPDATE entities SET instance_count = instance_count + 1, updated_at = @now WHERE entity_id = @entity_id',
+    );
+    this.entityFill = db.prepare(
+      `UPDATE entities SET
+         layer = COALESCE(layer, @layer),
+         updated_at = @updated_at
+       WHERE entity_id = @entity_id`,
+    );
+    this.pageEntityPut = db.prepare(
+      `INSERT OR IGNORE INTO page_entities (url_hash, entity_id, kind, role_in_page, confidence)
+       VALUES (@url_hash, @entity_id, @kind, @role_in_page, @confidence)`,
+    );
+    this.instancePut = db.prepare(
+      `INSERT OR REPLACE INTO asset_instances
+        (instance_id, entity_id, url, host, location, freq_bands, online_status, source, first_seen, updated_at)
+       VALUES (@instance_id, @entity_id, @url, @host, @location, @freq_bands, @online_status, @source,
+         COALESCE((SELECT first_seen FROM asset_instances WHERE instance_id = @instance_id), @now), @now)`,
+    );
+    this.extractionPut = db.prepare(
+      `INSERT OR REPLACE INTO page_extractions
+        (url_hash, summary, primary_topic, language, assets_json, discovery_json,
+         related_urls_json, keywords_json, extraction_confidence, model, extracted_at)
+       VALUES (@url_hash, @summary, @primary_topic, @language, @assets_json, @discovery_json,
+         @related_urls_json, @keywords_json, @extraction_confidence, @model, @extracted_at)`,
+    );
+  }
+
+  /** 冷启动预置已知实体（KiwiSDR/OpenWebRX…）。 */
+  seed(seeds: EntitySeed[]): void {
+    const tx = this.db.transaction((items: EntitySeed[]) => {
+      const now = new Date().toISOString();
+      for (const s of items) {
+        const id = entityIdOf(s.canonical, s.kind);
+        const aliases = [s.canonical, ...(s.aliases ?? [])];
+        this.entityInsert.run({
+          entity_id: id,
+          canonical: s.canonical,
+          kind: s.kind,
+          layer: s.layer ?? null,
+          aliases: JSON.stringify([...new Set(aliases)]),
+          description: s.description ?? null,
+          homepage: s.homepage ?? null,
+          vendor_or_org: s.vendor_or_org ?? null,
+          favicon_hash: s.favicon_hash ?? null,
+          instance_count: 0,
+          mention_count: 0,
+          needs_review: 0,
+          first_seen_page: null,
+          updated_at: now,
+        });
+        for (const a of aliases) this.aliasPut.run({ alias_norm: normalizeEntityName(a), entity_id: id });
+      }
+    });
+    tx(seeds);
+  }
+
+  /** 归并单个实体提及，返回其 entity_id。 */
+  resolve(input: ResolveInput, pageHash: string | null): ResolveResult {
+    const canonicalName = input.canonical?.trim() || input.surface.trim();
+    const aliasNorm = normalizeEntityName(input.surface);
+    const canonNorm = normalizeEntityName(canonicalName);
+    const now = new Date().toISOString();
+
+    // 1) 别名命中（surface 或 canonical）。
+    const hit = (this.aliasGet.get(aliasNorm) ?? this.aliasGet.get(canonNorm)) as { entity_id: string } | undefined;
+    if (hit) {
+      this.aliasPut.run({ alias_norm: aliasNorm, entity_id: hit.entity_id });
+      this.entityFill.run({ entity_id: hit.entity_id, layer: input.layer ?? null, updated_at: now });
+      return { entityId: hit.entity_id, created: false };
+    }
+
+    const cid = entityIdOf(canonicalName, input.kind);
+    // 2) entity_id 直接存在。
+    if (this.entityGet.get(cid)) {
+      this.aliasPut.run({ alias_norm: aliasNorm, entity_id: cid });
+      this.aliasPut.run({ alias_norm: canonNorm, entity_id: cid });
+      return { entityId: cid, created: false };
+    }
+
+    // 3) 与同类已有 canonical 高相似 → 并入。
+    const kin = this.entityByKind.all(input.kind) as Array<{ entity_id: string; canonical: string }>;
+    for (const e of kin) {
+      if (similarityRatio(canonNorm, normalizeEntityName(e.canonical)) >= MERGE_THRESHOLD) {
+        this.aliasPut.run({ alias_norm: aliasNorm, entity_id: e.entity_id });
+        this.aliasPut.run({ alias_norm: canonNorm, entity_id: e.entity_id });
+        return { entityId: e.entity_id, created: false };
+      }
+    }
+
+    // 4) 新建（低置信标 needs_review）。
+    this.entityInsert.run({
+      entity_id: cid,
+      canonical: canonicalName,
+      kind: input.kind,
+      layer: input.layer ?? null,
+      aliases: JSON.stringify([...new Set([input.surface, canonicalName])]),
+      description: null,
+      homepage: null,
+      vendor_or_org: null,
+      favicon_hash: null,
+      instance_count: 0,
+      mention_count: 0,
+      needs_review: (input.confidence ?? 1) < 0.5 ? 1 : 0,
+      first_seen_page: pageHash,
+      updated_at: now,
+    });
+    this.aliasPut.run({ alias_norm: aliasNorm, entity_id: cid });
+    this.aliasPut.run({ alias_norm: canonNorm, entity_id: cid });
+    return { entityId: cid, created: true };
+  }
+
+  /** 保存一页的抽取结果并更新全局注册表。返回本页新增/涉及实体数与实例数。 */
+  saveExtraction(pageHash: string, ext: PageExtraction, model: string): { entities: number; instances: number } {
+    const now = new Date().toISOString();
+    return this.db.transaction(() => {
+      this.extractionPut.run({
+        url_hash: pageHash,
+        summary: ext.summary,
+        primary_topic: ext.primary_topic,
+        language: ext.language,
+        assets_json: JSON.stringify(ext.assets),
+        discovery_json: ext.discovery ? JSON.stringify(ext.discovery) : null,
+        related_urls_json: JSON.stringify(ext.related_urls),
+        keywords_json: JSON.stringify(ext.keywords),
+        extraction_confidence: ext.extraction_confidence,
+        model,
+        extracted_at: now,
+      });
+
+      let entities = 0;
+      let instances = 0;
+
+      for (const m of ext.mentioned_entities) {
+        const { entityId } = this.resolve(
+          { surface: m.surface, canonical: m.canonical, kind: m.kind, layer: m.layer, confidence: m.confidence },
+          pageHash,
+        );
+        const info = this.pageEntityPut.run({
+          url_hash: pageHash,
+          entity_id: entityId,
+          kind: m.kind,
+          role_in_page: m.role_in_page,
+          confidence: m.confidence,
+        });
+        if (info.changes > 0) {
+          this.entityBumpMention.run({ now, entity_id: entityId });
+          entities++;
+        }
+      }
+
+      // 在线实例 → asset_instances，并计入所属软件实体。
+      for (const a of ext.assets) {
+        const canonical = a.canonical?.trim() || a.name.trim();
+        // 资产（实例或软件）都归属到一个 software 实体（如 KiwiSDR）。
+        const { entityId } = this.resolve({ surface: a.name, canonical, kind: 'software', confidence: 1 }, pageHash);
+        if (a.asset_type === 'instance' && a.instance_url) {
+          const instanceId = urlHash(a.instance_url);
+          let host: string | null = null;
+          try {
+            host = new URL(a.instance_url).host;
+          } catch {
+            host = null;
+          }
+          const existed = this.db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?').get(instanceId);
+          this.instancePut.run({
+            instance_id: instanceId,
+            entity_id: entityId,
+            url: a.instance_url,
+            host,
+            location: a.location,
+            freq_bands: JSON.stringify(a.freq_bands),
+            online_status: a.online_status,
+            source: 'extract',
+            now,
+          });
+          if (!existed) {
+            this.entityBumpInstance.run({ now, entity_id: entityId });
+            instances++;
+          }
+        }
+      }
+
+      return { entities, instances };
+    })();
+  }
+
+  entityCount(): number {
+    return (this.db.prepare('SELECT COUNT(*) AS c FROM entities').get() as { c: number }).c;
+  }
+
+  getEntity(entityId: string): EntityRow | undefined {
+    return this.entityGet.get(entityId) as EntityRow | undefined;
+  }
+
+  hasExtraction(pageHash: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?').get(pageHash);
+  }
+}
