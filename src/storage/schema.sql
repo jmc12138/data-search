@@ -65,3 +65,21 @@ CREATE TABLE IF NOT EXISTS domain_labels (
   PRIMARY KEY (domain, provider)
 );
 CREATE INDEX IF NOT EXISTS idx_domain_labels_provider ON domain_labels(provider);
+
+-- 聚焦爬虫待爬队列（frontier）。抓取与"找更多"解耦：所有来源(外链/种子/目录/测绘)都入这里，
+-- 由调度器按 priority 出队。见 docs/聚焦爬虫-外链扩展-方案.md。
+CREATE TABLE IF NOT EXISTS crawl_frontier (
+  url_hash    TEXT PRIMARY KEY,     -- normalizeUrl 后 urlHash
+  url         TEXT NOT NULL,
+  domain      TEXT,
+  priority    REAL NOT NULL,        -- 融合评分（见 src/frontier/scorer.ts）
+  depth       INTEGER NOT NULL DEFAULT 0,   -- 距最初种子的跳数
+  source      TEXT NOT NULL,        -- seed | outlink | directory | survey
+  parent_hash TEXT,                 -- 来源父页 url_hash
+  status      TEXT NOT NULL DEFAULT 'queued', -- queued | fetching | done | skipped | blocked
+  score_json  TEXT,                 -- 各路子分，便于调参/审计
+  enqueued_at TEXT,
+  updated_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_frontier_dispatch ON crawl_frontier(status, priority DESC);
+CREATE INDEX IF NOT EXISTS idx_frontier_domain   ON crawl_frontier(domain, status);

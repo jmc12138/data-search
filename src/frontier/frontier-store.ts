@@ -1,0 +1,141 @@
+import Database from 'better-sqlite3';
+import { urlHash } from '../normalize.js';
+
+type DB = InstanceType<typeof Database>;
+type Statement = ReturnType<DB['prepare']>;
+
+export type FrontierSource = 'seed' | 'outlink' | 'directory' | 'survey';
+export type FrontierStatus = 'queued' | 'fetching' | 'done' | 'skipped' | 'blocked';
+
+export interface FrontierEntry {
+  url: string;
+  normalizedUrl: string;
+  domain: string | null;
+  priority: number;
+  depth: number;
+  source: FrontierSource;
+  parentHash?: string | null;
+  scores?: Record<string, number> | null;
+}
+
+export interface FrontierRow {
+  url_hash: string;
+  url: string;
+  domain: string | null;
+  priority: number;
+  depth: number;
+  source: FrontierSource;
+  parent_hash: string | null;
+  status: FrontierStatus;
+  score_json: string | null;
+}
+
+export interface FrontierStats {
+  queued: number;
+  fetching: number;
+  done: number;
+  skipped: number;
+  blocked: number;
+  total: number;
+}
+
+/**
+ * crawl_frontier 的读写封装（与 LabelRepository 一致：接一个已 applySchema 的 DB）。
+ * 入队按 url_hash 幂等：已存在则只在新优先级更高时抬升，绝不把已处理页打回 queued。
+ */
+export class FrontierStore {
+  private readonly insert: Statement;
+  private readonly bump: Statement;
+  private readonly markStmt: Statement;
+  private readonly existsStmt: Statement;
+  private readonly domainCountStmt: Statement;
+
+  constructor(private readonly db: DB) {
+    this.insert = db.prepare(
+      `INSERT INTO crawl_frontier
+         (url_hash, url, domain, priority, depth, source, parent_hash, status, score_json, enqueued_at, updated_at)
+       VALUES (@url_hash, @url, @domain, @priority, @depth, @source, @parent_hash, 'queued', @score_json, @now, @now)
+       ON CONFLICT(url_hash) DO UPDATE SET
+         priority = MAX(priority, excluded.priority),
+         updated_at = excluded.updated_at`,
+    );
+    this.bump = db.prepare(
+      `UPDATE crawl_frontier SET priority = MAX(priority, @priority), updated_at = @now
+       WHERE url_hash = @url_hash`,
+    );
+    this.markStmt = db.prepare(
+      `UPDATE crawl_frontier SET status = @status, updated_at = @now WHERE url_hash = @url_hash`,
+    );
+    this.existsStmt = db.prepare('SELECT status FROM crawl_frontier WHERE url_hash = ?');
+    this.domainCountStmt = db.prepare(
+      "SELECT COUNT(*) c FROM crawl_frontier WHERE domain = ? AND status = 'done'",
+    );
+  }
+
+  /** 入队一批候选，返回真正新增（此前不在队里）的条数。 */
+  enqueue(entries: FrontierEntry[]): number {
+    const now = new Date().toISOString();
+    let added = 0;
+    const tx = this.db.transaction((rows: FrontierEntry[]) => {
+      for (const e of rows) {
+        const hash = urlHash(e.normalizedUrl);
+        const existed = this.existsStmt.get(hash) !== undefined;
+        this.insert.run({
+          url_hash: hash,
+          url: e.url,
+          domain: e.domain ?? null,
+          priority: e.priority,
+          depth: e.depth,
+          source: e.source,
+          parent_hash: e.parentHash ?? null,
+          score_json: e.scores ? JSON.stringify(e.scores) : null,
+          now,
+        });
+        if (!existed) added++;
+      }
+    });
+    tx(entries);
+    return added;
+  }
+
+  /** 取优先级最高的 n 条 queued，原子置为 fetching 后返回。 */
+  dequeue(n: number): FrontierRow[] {
+    const now = new Date().toISOString();
+    const select = this.db.prepare(
+      "SELECT * FROM crawl_frontier WHERE status = 'queued' ORDER BY priority DESC, depth ASC LIMIT ?",
+    );
+    const tx = this.db.transaction((limit: number) => {
+      const rows = select.all(limit) as FrontierRow[];
+      for (const row of rows) {
+        this.markStmt.run({ url_hash: row.url_hash, status: 'fetching', now });
+      }
+      return rows;
+    });
+    return tx(n);
+  }
+
+  mark(urlHashValue: string, status: FrontierStatus): void {
+    this.markStmt.run({ url_hash: urlHashValue, status, now: new Date().toISOString() });
+  }
+
+  /** 某域已抓完成的页数，用于同域饱和度控制。 */
+  doneCountForDomain(domain: string): number {
+    return (this.domainCountStmt.get(domain) as { c: number }).c;
+  }
+
+  has(normalizedUrl: string): boolean {
+    return this.existsStmt.get(urlHash(normalizedUrl)) !== undefined;
+  }
+
+  stats(): FrontierStats {
+    const rows = this.db
+      .prepare('SELECT status, COUNT(*) c FROM crawl_frontier GROUP BY status')
+      .all() as Array<{ status: FrontierStatus; c: number }>;
+    const out: FrontierStats = { queued: 0, fetching: 0, done: 0, skipped: 0, blocked: 0, total: 0 };
+    for (const r of rows) {
+      out[r.status] = r.c;
+      out.total += r.c;
+    }
+    return out;
+  }
+}
