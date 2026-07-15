@@ -101,11 +101,19 @@ export class FrontierStore {
     return added;
   }
 
-  /** 取优先级最高的 n 条 queued，原子置为 fetching 后返回。 */
-  dequeue(n: number): FrontierRow[] {
+  /**
+   * 取 n 条 queued，原子置为 fetching 后返回。
+   * - 'priority'（默认，聚焦爬虫）：按优先级降序、深度升序；
+   * - 'fifo'（BFS 基线，A/B 对照）：按入队时间升序（先进先出）。
+   */
+  dequeue(n: number, order: 'priority' | 'fifo' = 'priority'): FrontierRow[] {
     const now = new Date().toISOString();
+    const orderBy =
+      order === 'fifo'
+        ? 'enqueued_at ASC, depth ASC'
+        : 'priority DESC, depth ASC';
     const select = this.db.prepare(
-      "SELECT * FROM crawl_frontier WHERE status = 'queued' ORDER BY priority DESC, depth ASC LIMIT ?",
+      `SELECT * FROM crawl_frontier WHERE status = 'queued' ORDER BY ${orderBy} LIMIT ?`,
     );
     const tx = this.db.transaction((limit: number) => {
       const rows = select.all(limit) as FrontierRow[];

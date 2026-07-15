@@ -92,4 +92,13 @@ describe('expandCandidates', () => {
     const cands = await expandCandidates(row(), label(), links, frontier, store, null);
     expect(cands.map((c) => c.url)).not.toContain('https://a.com/sdr/receivers');
   });
+
+  it('bfs 模式：无标签也无差别展开全部非黑名单链接，均匀优先级', async () => {
+    const { store, frontier } = setup();
+    const cands = await expandCandidates(row(), null, links, frontier, store, null, 'bfs');
+    const focusedCount = (await expandCandidates(row(), label(), links, frontier, store, null)).length;
+    expect(cands.length).toBeGreaterThanOrEqual(focusedCount);
+    expect(new Set(cands.map((c) => c.priority)).size).toBe(1);
+    expect(cands.every((c) => c.tunnelHops === 0)).toBe(true);
+  });
 });

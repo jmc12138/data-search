@@ -18,6 +18,15 @@ import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { reexecWithProxychainsIfNeeded } from './proxychains.js';
 import { readUrlsFile } from './url-input.js';
 import { isMainModule } from './main-module.js';
+import {
+  newMetrics,
+  recordFetch,
+  harvestRate,
+  formatMetrics,
+  compareMetrics,
+  type CrawlMetrics,
+  type CrawlMode,
+} from './crawl/metrics.js';
 import type { PageLabel } from './taxonomy.js';
 
 const F = settings.FRONTIER;
@@ -33,19 +42,8 @@ export interface FocusCrawlArgs {
   semantic: boolean;
   classify: boolean;
   robots: boolean;
+  mode: CrawlMode;
   outDir: string;
-}
-
-export interface FocusCrawlMetrics {
-  fetched: number;
-  ok: number;
-  keep: number;
-  asset: number;
-  discovery: number;
-  enqueued: number;
-  blocked: number;
-  skipped: number;
-  harvestRate: number;
 }
 
 function isBlacklisted(domain: string): boolean {
@@ -69,35 +67,38 @@ export interface ExpandCandidate {
  */
 export async function expandCandidates(
   row: FrontierRow,
-  label: PageLabel,
+  label: PageLabel | null,
   links: Array<{ url: string; anchor: string }>,
   frontier: FrontierStore,
   store: SqliteStore,
   scorer: SemanticScorer | null,
+  mode: CrawlMode = 'focused',
 ): Promise<ExpandCandidate[]> {
   const depth = row.depth + 1;
   if (depth > F.MAX_DEPTH) return [];
 
-  const keep = label.is_asset || label.is_discovery;
-  const expandable = keep && (label.is_discovery || (label.role != null && EXPAND_ROLES.has(label.role)));
-  let childTunnel: number;
-  let tunnelDecay: number;
-  if (expandable) {
-    childTunnel = 0;
-    tunnelDecay = 1;
-  } else if (row.tunnel_hops < F.MAX_TUNNEL_HOPS) {
-    childTunnel = row.tunnel_hops + 1;
-    tunnelDecay = F.INHERIT_DECAY;
-  } else {
-    return [];
+  // BFS 基线：任何 ok 页都无差别展开全部外链（不打分、不 tunneling），仅保留去重/黑名单/深度上限。
+  const bfs = mode === 'bfs';
+  let childTunnel = 0;
+  let tunnelDecay = 1;
+  if (!bfs) {
+    if (!label) return [];
+    const keep = label.is_asset || label.is_discovery;
+    const expandable = keep && (label.is_discovery || (label.role != null && EXPAND_ROLES.has(label.role)));
+    if (expandable) {
+      childTunnel = 0;
+      tunnelDecay = 1;
+    } else if (row.tunnel_hops < F.MAX_TUNNEL_HOPS) {
+      childTunnel = row.tunnel_hops + 1;
+      tunnelDecay = F.INHERIT_DECAY;
+    } else {
+      return [];
+    }
   }
 
-  const parent: ParentSignal = {
-    classified: true,
-    isAsset: label.is_asset,
-    isDiscovery: label.is_discovery,
-    role: label.role,
-  };
+  const parent: ParentSignal = label
+    ? { classified: true, isAsset: label.is_asset, isDiscovery: label.is_discovery, role: label.role }
+    : { classified: false };
 
   // 去重 + 过滤黑名单/已抓/已在队，避免无谓打分。
   const seen = new Set<string>();
@@ -115,12 +116,17 @@ export async function expandCandidates(
   if (!candidates.length) return [];
 
   const anchorsByUrl = new Map(links.map((l) => [normalizeUrl(l.url), l.anchor] as const));
-  const semantics = scorer
+  const semantics = !bfs && scorer
     ? await scorer.relevanceBatch(candidates.map((c) => `${anchorsByUrl.get(c.normalizedUrl) ?? ''} ${c.url}`))
     : candidates.map(() => undefined);
 
   const out: ExpandCandidate[] = [];
   candidates.forEach((c, i) => {
+    if (bfs) {
+      // 均匀优先级；BFS 用 FIFO 出队，优先级值不参与排序。
+      out.push({ url: c.url, normalizedUrl: c.normalizedUrl, domain: c.domain, priority: 0.5, tunnelHops: 0, scores: {} });
+      return;
+    }
     const r = scoreCandidate(
       { url: c.url, anchor: anchorsByUrl.get(c.normalizedUrl) ?? '' },
       parent,
@@ -149,7 +155,7 @@ async function processRow(
   scorer: SemanticScorer | null,
   robots: RobotsGate | null,
   dirs: { raw: string; text: string },
-  metrics: FocusCrawlMetrics,
+  metrics: CrawlMetrics,
 ): Promise<void> {
   const nu = normalizeUrl(row.url);
   const hash = urlHash(nu);
@@ -180,16 +186,15 @@ async function processRow(
     links = store.outLinks(hash);
   } else {
     const p = await fetchPage(row.url);
-    metrics.fetched++;
     const { rawHtmlPath } = savePageArtifacts(p, nu, dirs.raw, dirs.text);
     const htmlRel = rawHtmlPath ? relative(process.cwd(), rawHtmlPath) : undefined;
     store.upsertPage(p, nu, domain, htmlRel);
     if (p.outboundLinks.length) store.insertLinks(hash, p.outboundLinks);
     if (p.status !== 'ok') {
+      recordFetch(metrics, { depth: row.depth, source: row.source, ok: false, keep: false, asset: false, discovery: false });
       frontier.mark(hash, 'done');
       return;
     }
-    metrics.ok++;
     title = p.title;
     text = p.text;
     links = p.outboundLinks.map((l) => ({ url: l.url, anchor: l.anchor }));
@@ -209,14 +214,18 @@ async function processRow(
       );
     }
   }
+  const keep = !!label && (label.is_asset || label.is_discovery);
+  recordFetch(metrics, {
+    depth: row.depth,
+    source: row.source,
+    ok: true,
+    keep,
+    asset: !!label?.is_asset,
+    discovery: !!label?.is_discovery,
+  });
   frontier.mark(hash, 'done');
-  if (!label) return;
 
-  if (label.is_asset) metrics.asset++;
-  if (label.is_discovery) metrics.discovery++;
-  if (label.is_asset || label.is_discovery) metrics.keep++;
-
-  const cands = await expandCandidates(row, label, links, frontier, store, scorer);
+  const cands = await expandCandidates(row, label, links, frontier, store, scorer, metrics.mode);
   if (cands.length) {
     metrics.enqueued += frontier.enqueue(
       cands.map((c) => ({
@@ -234,7 +243,7 @@ async function processRow(
   }
 }
 
-export async function runFocusCrawl(args: FocusCrawlArgs): Promise<FocusCrawlMetrics> {
+export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics> {
   const fsMod = await import('node:fs');
   const seedUrls = readUrlsFile(args.seeds, fsMod);
   if (!seedUrls.length) throw new ArgError(`种子文件没有有效 URL: ${args.seeds}`);
@@ -265,15 +274,16 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<FocusCrawlMet
     })),
   );
 
-  const metrics: FocusCrawlMetrics = { fetched: 0, ok: 0, keep: 0, asset: 0, discovery: 0, enqueued: 0, blocked: 0, skipped: 0, harvestRate: 0 };
-  console.log(pc.bold(`\n=== focus-crawl ===`));
+  const metrics = newMetrics(args.mode);
+  const order = args.mode === 'bfs' ? 'fifo' : 'priority';
+  console.log(pc.bold(`\n=== focus-crawl (${args.mode}) ===`));
   console.log(`种子 ${seedUrls.length} | 分类 ${classifier ? classifier.model : '关闭'} | 语义 ${scorer?.ready() ? 'BGE-M3' : '词面'} | robots ${robots ? '开' : '关'} | 上限 ${args.maxPages} 页`);
 
   const pLimit = (await import('p-limit')).default;
   const lim = pLimit(settings.CONCURRENCY);
   let processed = 0;
   while (processed < args.maxPages) {
-    const batch = frontier.dequeue(Math.min(args.batch, args.maxPages - processed));
+    const batch = frontier.dequeue(Math.min(args.batch, args.maxPages - processed), order);
     if (!batch.length) break;
     await Promise.all(
       batch.map((row) =>
@@ -289,16 +299,26 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<FocusCrawlMet
     );
     processed += batch.length;
     const s = frontier.stats();
-    console.log(pc.dim(`  已处理 ${processed} | keep ${metrics.keep} | 新入队 ${metrics.enqueued} | frontier 剩 ${s.queued}`));
+    console.log(pc.dim(`  已处理 ${processed} | keep ${metrics.keep} (harvest ${(harvestRate(metrics) * 100).toFixed(1)}%) | 新入队 ${metrics.enqueued} | frontier 剩 ${s.queued}`));
   }
 
-  metrics.harvestRate = metrics.fetched ? metrics.keep / metrics.fetched : 0;
   const s = frontier.stats();
   console.log(pc.bold(`\n--- focus-crawl 结果 ---`));
-  console.log(`抓取 ${metrics.fetched} (ok ${metrics.ok}) | keep ${metrics.keep} (资产 ${metrics.asset} / 发现 ${metrics.discovery}) | 新入队 ${metrics.enqueued}`);
-  console.log(`harvest rate ${(metrics.harvestRate * 100).toFixed(1)}% | robots 拦 ${metrics.blocked} | 域饱和跳过 ${metrics.skipped} | frontier done ${s.done} / queued ${s.queued}`);
+  console.log(formatMetrics(metrics));
+  console.log(pc.dim(`frontier done ${s.done} / queued ${s.queued}`));
   store.close();
   return metrics;
+}
+
+/**
+ * A/B 对照：先跑 focused 再跑 bfs（各自独立 DB），输出 harvest rate 对比。
+ * 会跑两遍抓取+分类，成本翻倍，仅在需要评估时使用。
+ */
+export async function runCompare(args: FocusCrawlArgs): Promise<{ focused: CrawlMetrics; bfs: CrawlMetrics }> {
+  const focused = await runFocusCrawl({ ...args, mode: 'focused', db: `${args.db}.focused`, outDir: `${args.outDir}/focused` });
+  const bfs = await runFocusCrawl({ ...args, mode: 'bfs', db: `${args.db}.bfs`, outDir: `${args.outDir}/bfs` });
+  console.log(pc.bold('\n' + compareMetrics(focused, bfs)));
+  return { focused, bfs };
 }
 
 export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
@@ -311,6 +331,7 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
     semantic: true,
     classify: true,
     robots: true,
+    mode: 'focused',
     outDir: 'data/focus',
   };
   for (let i = 0; i < argv.length; i++) {
@@ -324,7 +345,12 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
       const v = parseRequiredString(argv[++i], '--provider');
       if (!isLabelProvider(v)) throw new ArgError(`--provider 必须是 glm-5.2 或 deepseek-pro，收到: ${v}`);
       a.provider = v;
-    } else if (t === '--no-semantic') a.semantic = false;
+    } else if (t === '--mode') {
+      const v = parseRequiredString(argv[++i], '--mode');
+      if (v !== 'focused' && v !== 'bfs') throw new ArgError(`--mode 必须是 focused 或 bfs，收到: ${v}`);
+      a.mode = v;
+    } else if (t === '--bfs') a.mode = 'bfs';
+    else if (t === '--no-semantic') a.semantic = false;
     else if (t === '--no-classify') a.classify = false;
     else if (t === '--no-robots') a.robots = false;
   }
@@ -335,8 +361,10 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
 
 async function main(): Promise<void> {
   reexecWithProxychainsIfNeeded();
-  const args = parseFocusCrawlArgs(process.argv.slice(2));
-  await runFocusCrawl(args);
+  const rawArgv = process.argv.slice(2);
+  const args = parseFocusCrawlArgs(rawArgv.filter((t) => t !== '--compare'));
+  if (rawArgv.includes('--compare')) await runCompare(args);
+  else await runFocusCrawl(args);
 }
 
 if (isMainModule(import.meta.url)) {
