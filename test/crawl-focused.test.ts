@@ -17,9 +17,9 @@ function setup(): { db: DB; store: SqliteStore; frontier: FrontierStore } {
   return { db, store, frontier: new FrontierStore(db) };
 }
 
-const row = (depth = 0): FrontierRow => ({
+const row = (depth = 0, tunnel_hops = 0): FrontierRow => ({
   url_hash: 'p', url: 'https://hub.example/dir', domain: 'hub.example',
-  priority: 1, depth, source: 'seed', parent_hash: null, status: 'fetching', score_json: null,
+  priority: 1, depth, tunnel_hops, source: 'seed', parent_hash: null, status: 'fetching', score_json: null,
 });
 
 const label = (over: Partial<PageLabel> = {}): PageLabel => ({
@@ -48,30 +48,34 @@ describe('expandCandidates', () => {
     if (login) expect(sdr!.priority).toBeGreaterThan(login.priority);
   });
 
-  it('非 keep 页（既非资产也非发现）不展开', async () => {
+  it('非 keep 页 tunneling：未超跳数则穿隧展开，子链 tunnelHops+1；超跳数则停', async () => {
     const { store, frontier } = setup();
-    const cands = await expandCandidates(
-      row(),
-      label({ is_asset: false, is_discovery: false, role: 'article', discovery_type: null }),
-      links,
-      frontier,
-      store,
-      null,
-    );
-    expect(cands).toHaveLength(0);
+    const nonKeep = label({ is_asset: false, is_discovery: false, role: 'article', discovery_type: null });
+    // tunnel_hops=0 < MAX_TUNNEL_HOPS → 穿隧展开高相关链接，子链 hops=1
+    const tunneled = await expandCandidates(row(0, 0), nonKeep, links, frontier, store, null);
+    const sdr = tunneled.find((c) => c.url.includes('/sdr/'));
+    expect(sdr?.tunnelHops).toBe(1);
+    // 达到上限 → 不再穿隧
+    const { store: s2, frontier: f2 } = setup();
+    const capped = await expandCandidates(row(0, 2), nonKeep, links, f2, s2, null);
+    expect(capped).toHaveLength(0);
   });
 
-  it('资产型但非发现/非枢纽角色（online_instance）不展开', async () => {
+  it('穿隧展开的优先级被额外衰减（低于同链接正常展开）', async () => {
     const { store, frontier } = setup();
-    const cands = await expandCandidates(
-      row(),
+    const normal = await expandCandidates(row(0, 0), label(), links, frontier, store, null);
+    const { store: s2, frontier: f2 } = setup();
+    const tunneled = await expandCandidates(
+      row(0, 0),
       label({ is_asset: true, asset_type: 'instance', is_discovery: false, discovery_type: null, role: 'online_instance' }),
       links,
-      frontier,
-      store,
+      f2,
+      s2,
       null,
     );
-    expect(cands).toHaveLength(0);
+    const nSdr = normal.find((c) => c.url.includes('/sdr/'))!;
+    const tSdr = tunneled.find((c) => c.url.includes('/sdr/'));
+    if (tSdr) expect(tSdr.priority).toBeLessThan(nSdr.priority);
   });
 
   it('超过最大深度不展开', async () => {

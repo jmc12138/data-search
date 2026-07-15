@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS crawl_frontier (
   domain      TEXT,
   priority    REAL NOT NULL,        -- 融合评分（见 src/frontier/scorer.ts）
   depth       INTEGER NOT NULL DEFAULT 0,   -- 距最初种子的跳数
+  tunnel_hops INTEGER NOT NULL DEFAULT 0,   -- 连续穿隧(经不相关页)跳数，见 tunneling
   source      TEXT NOT NULL,        -- seed | outlink | directory | survey
   parent_hash TEXT,                 -- 来源父页 url_hash
   status      TEXT NOT NULL DEFAULT 'queued', -- queued | fetching | done | skipped | blocked

@@ -11,6 +11,7 @@ import { FrontierStore, type FrontierRow } from './frontier/frontier-store.js';
 import { scoreCandidate, type ParentSignal } from './frontier/scorer.js';
 import { makeSemanticScorer, type SemanticScorer } from './frontier/semantic.js';
 import { llmClassifier, type Classifier } from './crawl/classifier.js';
+import { RobotsGate } from './crawl/robots.js';
 import { LabelRepository } from './classification/label-repository.js';
 import { isLabelProvider, type LabelProvider } from './llm.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
@@ -31,6 +32,7 @@ export interface FocusCrawlArgs {
   provider: LabelProvider;
   semantic: boolean;
   classify: boolean;
+  robots: boolean;
   outDir: string;
 }
 
@@ -42,6 +44,7 @@ export interface FocusCrawlMetrics {
   discovery: number;
   enqueued: number;
   blocked: number;
+  skipped: number;
   harvestRate: number;
 }
 
@@ -49,7 +52,21 @@ function isBlacklisted(domain: string): boolean {
   return settings.BLACKLIST_DOMAINS.some((b) => domain === b || domain.endsWith('.' + b));
 }
 
-/** 决定某 keep 页是否展开外链，并返回打分后可入队的候选。 */
+export interface ExpandCandidate {
+  url: string;
+  normalizedUrl: string;
+  domain: string;
+  priority: number;
+  tunnelHops: number;
+  scores: Record<string, number>;
+}
+
+/**
+ * 决定某页是否展开外链并打分。
+ * - keep 且是发现/枢纽角色 → 正常展开，子链 tunnelHops 归零；
+ * - 否则走 tunneling：仅当 row.tunnel_hops < MAX_TUNNEL_HOPS 才穿隧展开，子链 tunnelHops+1，
+ *   优先级额外衰减（INHERIT_DECAY），从而只在没有更优候选时才被探索。
+ */
 export async function expandCandidates(
   row: FrontierRow,
   label: PageLabel,
@@ -57,12 +74,23 @@ export async function expandCandidates(
   frontier: FrontierStore,
   store: SqliteStore,
   scorer: SemanticScorer | null,
-): Promise<Array<{ url: string; normalizedUrl: string; domain: string; priority: number; scores: Record<string, number> }>> {
+): Promise<ExpandCandidate[]> {
   const depth = row.depth + 1;
   if (depth > F.MAX_DEPTH) return [];
+
   const keep = label.is_asset || label.is_discovery;
   const expandable = keep && (label.is_discovery || (label.role != null && EXPAND_ROLES.has(label.role)));
-  if (!expandable) return [];
+  let childTunnel: number;
+  let tunnelDecay: number;
+  if (expandable) {
+    childTunnel = 0;
+    tunnelDecay = 1;
+  } else if (row.tunnel_hops < F.MAX_TUNNEL_HOPS) {
+    childTunnel = row.tunnel_hops + 1;
+    tunnelDecay = F.INHERIT_DECAY;
+  } else {
+    return [];
+  }
 
   const parent: ParentSignal = {
     classified: true,
@@ -91,20 +119,22 @@ export async function expandCandidates(
     ? await scorer.relevanceBatch(candidates.map((c) => `${anchorsByUrl.get(c.normalizedUrl) ?? ''} ${c.url}`))
     : candidates.map(() => undefined);
 
-  const out: Array<{ url: string; normalizedUrl: string; domain: string; priority: number; scores: Record<string, number> }> = [];
+  const out: ExpandCandidate[] = [];
   candidates.forEach((c, i) => {
     const r = scoreCandidate(
       { url: c.url, anchor: anchorsByUrl.get(c.normalizedUrl) ?? '' },
       parent,
       { depth, siteDoneCount: frontier.doneCountForDomain(c.domain), semantic: semantics[i] },
     );
-    if (r.priority < F.ENQUEUE_THRESHOLD) return;
+    const priority = r.priority * tunnelDecay;
+    if (priority < F.ENQUEUE_THRESHOLD) return;
     out.push({
       url: c.url,
       normalizedUrl: c.normalizedUrl,
       domain: c.domain,
-      priority: r.priority,
-      scores: { parent: r.parentValue, semantic: r.semantic, url: r.urlPrior },
+      priority,
+      tunnelHops: childTunnel,
+      scores: { parent: r.parentValue, semantic: r.semantic, url: r.urlPrior, tunnel: childTunnel },
     });
   });
   return out;
@@ -117,12 +147,27 @@ async function processRow(
   labels: LabelRepository,
   classifier: Classifier | null,
   scorer: SemanticScorer | null,
+  robots: RobotsGate | null,
   dirs: { raw: string; text: string },
   metrics: FocusCrawlMetrics,
 ): Promise<void> {
   const nu = normalizeUrl(row.url);
   const hash = urlHash(nu);
   const domain = row.domain ?? domainOf(row.url);
+
+  // 同域饱和：超过单域上限直接跳过（种子 depth=0 豁免，保证起点能抓）。
+  if (domain && row.depth > 0 && frontier.doneCountForDomain(domain) >= F.PER_DOMAIN_CAP) {
+    frontier.mark(hash, 'skipped');
+    metrics.skipped++;
+    return;
+  }
+
+  // robots 门禁。
+  if (robots && !(await robots.allowed(row.url))) {
+    frontier.mark(hash, 'blocked');
+    metrics.blocked++;
+    return;
+  }
 
   // 抓取（或复用 TTL 内已抓页）。
   let title: string | null;
@@ -180,6 +225,7 @@ async function processRow(
         domain: c.domain,
         priority: c.priority,
         depth: row.depth + 1,
+        tunnelHops: c.tunnelHops,
         source: 'outlink' as const,
         parentHash: hash,
         scores: c.scores,
@@ -205,6 +251,7 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<FocusCrawlMet
   const labels = new LabelRepository(db);
   const classifier = args.classify ? llmClassifier(args.provider) : null;
   const scorer = args.semantic ? await makeSemanticScorer() : null;
+  const robots = args.robots ? new RobotsGate() : null;
 
   // 种子入队（depth=0，最高优先级）。
   frontier.enqueue(
@@ -218,9 +265,9 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<FocusCrawlMet
     })),
   );
 
-  const metrics: FocusCrawlMetrics = { fetched: 0, ok: 0, keep: 0, asset: 0, discovery: 0, enqueued: 0, blocked: 0, harvestRate: 0 };
+  const metrics: FocusCrawlMetrics = { fetched: 0, ok: 0, keep: 0, asset: 0, discovery: 0, enqueued: 0, blocked: 0, skipped: 0, harvestRate: 0 };
   console.log(pc.bold(`\n=== focus-crawl ===`));
-  console.log(`种子 ${seedUrls.length} | 分类 ${classifier ? classifier.model : '关闭'} | 语义 ${scorer?.ready() ? 'BGE-M3' : '词面'} | 上限 ${args.maxPages} 页`);
+  console.log(`种子 ${seedUrls.length} | 分类 ${classifier ? classifier.model : '关闭'} | 语义 ${scorer?.ready() ? 'BGE-M3' : '词面'} | robots ${robots ? '开' : '关'} | 上限 ${args.maxPages} 页`);
 
   const pLimit = (await import('p-limit')).default;
   const lim = pLimit(settings.CONCURRENCY);
@@ -232,7 +279,7 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<FocusCrawlMet
       batch.map((row) =>
         lim(async () => {
           try {
-            await processRow(row, store, frontier, labels, classifier, scorer, dirs, metrics);
+            await processRow(row, store, frontier, labels, classifier, scorer, robots, dirs, metrics);
           } catch (e) {
             frontier.mark(row.url_hash, 'done');
             console.error(pc.red(`  ✗ ${row.url}: ${(e as Error).message}`));
@@ -249,7 +296,7 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<FocusCrawlMet
   const s = frontier.stats();
   console.log(pc.bold(`\n--- focus-crawl 结果 ---`));
   console.log(`抓取 ${metrics.fetched} (ok ${metrics.ok}) | keep ${metrics.keep} (资产 ${metrics.asset} / 发现 ${metrics.discovery}) | 新入队 ${metrics.enqueued}`);
-  console.log(`harvest rate ${(metrics.harvestRate * 100).toFixed(1)}% | frontier done ${s.done} / queued ${s.queued}`);
+  console.log(`harvest rate ${(metrics.harvestRate * 100).toFixed(1)}% | robots 拦 ${metrics.blocked} | 域饱和跳过 ${metrics.skipped} | frontier done ${s.done} / queued ${s.queued}`);
   store.close();
   return metrics;
 }
@@ -263,6 +310,7 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
     provider: 'glm-5.2',
     semantic: true,
     classify: true,
+    robots: true,
     outDir: 'data/focus',
   };
   for (let i = 0; i < argv.length; i++) {
@@ -278,6 +326,7 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
       a.provider = v;
     } else if (t === '--no-semantic') a.semantic = false;
     else if (t === '--no-classify') a.classify = false;
+    else if (t === '--no-robots') a.robots = false;
   }
   if (a.maxPages < 1) throw new ArgError('--max-pages 必须大于 0');
   if (a.batch < 1) throw new ArgError('--batch 必须大于 0');

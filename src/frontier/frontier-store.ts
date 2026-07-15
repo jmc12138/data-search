@@ -13,6 +13,7 @@ export interface FrontierEntry {
   domain: string | null;
   priority: number;
   depth: number;
+  tunnelHops?: number;
   source: FrontierSource;
   parentHash?: string | null;
   scores?: Record<string, number> | null;
@@ -24,6 +25,7 @@ export interface FrontierRow {
   domain: string | null;
   priority: number;
   depth: number;
+  tunnel_hops: number;
   source: FrontierSource;
   parent_hash: string | null;
   status: FrontierStatus;
@@ -53,8 +55,8 @@ export class FrontierStore {
   constructor(private readonly db: DB) {
     this.insert = db.prepare(
       `INSERT INTO crawl_frontier
-         (url_hash, url, domain, priority, depth, source, parent_hash, status, score_json, enqueued_at, updated_at)
-       VALUES (@url_hash, @url, @domain, @priority, @depth, @source, @parent_hash, 'queued', @score_json, @now, @now)
+         (url_hash, url, domain, priority, depth, tunnel_hops, source, parent_hash, status, score_json, enqueued_at, updated_at)
+       VALUES (@url_hash, @url, @domain, @priority, @depth, @tunnel_hops, @source, @parent_hash, 'queued', @score_json, @now, @now)
        ON CONFLICT(url_hash) DO UPDATE SET
          priority = MAX(priority, excluded.priority),
          updated_at = excluded.updated_at`,
@@ -86,6 +88,7 @@ export class FrontierStore {
           domain: e.domain ?? null,
           priority: e.priority,
           depth: e.depth,
+          tunnel_hops: e.tunnelHops ?? 0,
           source: e.source,
           parent_hash: e.parentHash ?? null,
           score_json: e.scores ? JSON.stringify(e.scores) : null,

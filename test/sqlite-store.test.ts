@@ -174,27 +174,27 @@ describe('schema 单一来源 (B1/B2/B3)', () => {
     return rows.map((r) => r.name);
   }
 
-  it('applySchema 建出全部活表：pages/links/page_labels/domain_labels', () => {
+  it('applySchema 建出全部活表：pages/links/page_labels/domain_labels/crawl_frontier', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsschema-'));
     const path = join(dir, 't.db');
     const db = new Database(path);
     applySchema(db);
     db.close();
     const names = tableNames(path);
-    for (const t of ['pages', 'links', 'page_labels', 'domain_labels']) {
+    for (const t of ['pages', 'links', 'page_labels', 'domain_labels', 'crawl_frontier']) {
       expect(names, `缺少活表 ${t}`).toContain(t);
     }
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('已删除的死表不再被建出（entities/key_targets/domain_stats/crawl_frontier/审计四表）', () => {
+  it('已删除的死表不再被建出（entities/key_targets/domain_stats/审计四表）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsschema2-'));
     const path = join(dir, 't.db');
     const db = new Database(path);
     applySchema(db);
     db.close();
     const names = tableNames(path);
-    for (const t of ['entities', 'key_targets', 'domain_stats', 'crawl_frontier', 'runs', 'search_log', 'llm_calls', 'fetch_log']) {
+    for (const t of ['entities', 'key_targets', 'domain_stats', 'runs', 'search_log', 'llm_calls', 'fetch_log']) {
       expect(names, `死表 ${t} 不应存在`).not.toContain(t);
     }
     rmSync(dir, { recursive: true, force: true });
