@@ -12,9 +12,19 @@ type DB = InstanceType<typeof Database>;
 export class SqliteStore implements Store {
   private db: DB;
 
-  constructor(dbPath: string = settings.DB_PATH) {
-    mkdirSync(dirname(dbPath) || '.', { recursive: true });
-    this.db = new Database(dbPath) as DB;
+  constructor(dbPathOrDb: string | DB = settings.DB_PATH) {
+    if (typeof dbPathOrDb === 'string') {
+      mkdirSync(dirname(dbPathOrDb) || '.', { recursive: true });
+      this.db = new Database(dbPathOrDb) as DB;
+    } else {
+      // 复用外部连接（focus-crawl：pages/links/frontier/labels 共用一个 handle）
+      this.db = dbPathOrDb;
+    }
+  }
+
+  /** 暴露底层连接给同进程的 FrontierStore / LabelRepository 复用（共享事务与 WAL）。 */
+  get connection(): DB {
+    return this.db;
   }
 
   init(): void {
@@ -107,6 +117,20 @@ export class SqliteStore implements Store {
       .prepare('SELECT status FROM pages WHERE url_hash = ?')
       .get(hash) as { status: string } | undefined;
     return row?.status;
+  }
+
+  /** 取已存页面的分类所需字段（focus-crawl 复用已抓页，不重复抓）。 */
+  getPage(hash: string): { url: string; domain: string | null; title: string | null; text: string | null } | undefined {
+    return this.db
+      .prepare('SELECT url, domain, title, text FROM pages WHERE url_hash = ?')
+      .get(hash) as { url: string; domain: string | null; title: string | null; text: string | null } | undefined;
+  }
+
+  /** 取某页的出链（focus-crawl 扩展 frontier 用）。 */
+  outLinks(hash: string): Array<{ url: string; anchor: string }> {
+    return this.db
+      .prepare("SELECT to_url AS url, COALESCE(anchor,'') AS anchor FROM links WHERE from_url_hash = ?")
+      .all(hash) as Array<{ url: string; anchor: string }>;
   }
 
   insertLinks(
