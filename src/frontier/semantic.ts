@@ -1,0 +1,115 @@
+import pc from 'picocolors';
+import { settings } from '../config.js';
+
+/** 把文本批量编码成稠密向量（bge-m3）。加载失败时上层回退到词面相关度。 */
+export type Embedder = (texts: string[]) => Promise<number[][]>;
+
+/** 余弦相似度；任一零向量返回 0。 */
+export function cosineSim(a: number[], b: number[]): number {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+/** 逐维均值向量（质心）。空输入返回空向量。 */
+export function meanVector(vectors: number[][]): number[] {
+  if (!vectors.length) return [];
+  const dim = vectors[0].length;
+  const out = new Array<number>(dim).fill(0);
+  for (const v of vectors) {
+    for (let i = 0; i < dim; i++) out[i] += v[i] ?? 0;
+  }
+  for (let i = 0; i < dim; i++) out[i] /= vectors.length;
+  return out;
+}
+
+/** 把 [-1,1] 的余弦相似度线性映射到 [0,1] 的相关度分。 */
+export function similarityToScore(sim: number): number {
+  const s = (sim + 1) / 2;
+  return s < 0 ? 0 : s > 1 ? 1 : s;
+}
+
+/**
+ * 主题质心相关度评分器：用一组主题短语的向量均值作为质心，
+ * 候选链接上下文（anchor + URL 词）越贴近质心，semantic 分越高。
+ */
+export class SemanticScorer {
+  private centroid: number[] = [];
+
+  private constructor(private readonly embed: Embedder) {}
+
+  /** 用主题短语构建质心；embed 失败时抛错，交由 tryCreate 处理。 */
+  static async create(embed: Embedder, topics: readonly string[]): Promise<SemanticScorer> {
+    const scorer = new SemanticScorer(embed);
+    const vecs = await embed([...topics]);
+    scorer.centroid = meanVector(vecs);
+    return scorer;
+  }
+
+  ready(): boolean {
+    return this.centroid.length > 0;
+  }
+
+  /** 候选文本与主题质心的相关度（0~1）。 */
+  async relevance(text: string): Promise<number> {
+    if (!this.ready() || !text.trim()) return 0;
+    const [v] = await this.embed([text]);
+    if (!v) return 0;
+    return similarityToScore(cosineSim(v, this.centroid));
+  }
+
+  /** 批量相关度，供一页多外链一次编码。 */
+  async relevanceBatch(texts: string[]): Promise<number[]> {
+    if (!this.ready() || !texts.length) return texts.map(() => 0);
+    const vecs = await this.embed(texts);
+    return vecs.map((v) => similarityToScore(cosineSim(v, this.centroid)));
+  }
+}
+
+/**
+ * 加载 bge-m3 feature-extraction pipeline（走 hf-mirror，国内直连 huggingface.co 不通）。
+ * 与 dataset/chunking.ts 一致：加载失败返回 null，上层降级为词面相关度。
+ * 仅在真正跑 focus-crawl 时调用，单测不触发下载。
+ */
+export async function makeBgeEmbedder(): Promise<Embedder | null> {
+  try {
+    const mod: any = await import('@huggingface/transformers');
+    mod.env.remoteHost = 'https://hf-mirror.com';
+    const pipeline = mod.pipeline ?? mod.default?.pipeline;
+    const extractor: any = await pipeline('feature-extraction', 'Xenova/bge-m3');
+    return async (texts: string[]) => {
+      const out: number[][] = [];
+      for (const t of texts) {
+        const res: any = await extractor(t, { pooling: 'mean', normalize: true });
+        const data: any = res?.data ?? res;
+        out.push(Array.from(data as ArrayLike<number>).map(Number));
+      }
+      return out;
+    };
+  } catch (e) {
+    console.warn(
+      pc.yellow(`[frontier] bge-m3 加载失败，语义相关度降级为词面匹配：${(e as Error)?.message ?? e}`),
+    );
+    return null;
+  }
+}
+
+/** 便捷入口：加载 embedder + 用 config 主题词建质心；不可用返回 null。 */
+export async function makeSemanticScorer(): Promise<SemanticScorer | null> {
+  const embed = await makeBgeEmbedder();
+  if (!embed) return null;
+  try {
+    return await SemanticScorer.create(embed, settings.FRONTIER.TOPIC_KEYWORDS);
+  } catch (e) {
+    console.warn(pc.yellow(`[frontier] 质心构建失败，降级词面匹配：${(e as Error)?.message ?? e}`));
+    return null;
+  }
+}
