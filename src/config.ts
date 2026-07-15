@@ -72,6 +72,49 @@ export const config = {
     'reddit.com', 'instagram.com', 'linkedin.com', 'tiktok.com', 'pinterest.com', 'quora.com',
     'amazon.com', 'ebay.com', 'aliexpress.com',
   ],
+
+  // ---- 聚焦爬虫 frontier 打分（见 docs/聚焦爬虫-外链扩展-方案.md §2）----
+  FRONTIER: {
+    // 融合权重：priority = α·父页价值 + β·语义相关度 + γ·URL先验 − δ·深度罚 − ε·同域饱和
+    ALPHA_PARENT: 0.45, // 父页分类价值权重
+    BETA_SEMANTIC: 0.35, // 语义/词面相关度权重（M2 用词面，M3 换 BGE-M3）
+    GAMMA_URL: 0.2, // URL/域名先验权重
+    DELTA_DEPTH: 0.12, // 每跳深度惩罚步长
+    EPSILON_SATURATION: 0.15, // 同域饱和惩罚上限
+    INHERIT_DECAY: 0.7, // 父页未分类时，priority 继承衰减（shark-search）
+    ENQUEUE_THRESHOLD: 0.25, // 低于此分不入队（防跑题）
+    MAX_DEPTH: 5, // 最大爬取深度
+    PER_DOMAIN_CAP: 200, // 同域抓取软上限（用于饱和惩罚归一）
+    MAX_TUNNEL_HOPS: 2, // tunneling：低相关页允许的连续穿隧跳数
+    // role → 父页价值基分（0~1）
+    ROLE_SCORES: {
+      directory: 1.0, forum: 0.9, documentation: 0.6, online_instance: 0.5,
+      code_repo: 0.5, vendor_page: 0.4, org_gov: 0.35, article: 0.3,
+      paper: 0.3, shop: 0.05, other: 0.15,
+    } as Record<string, number>,
+    // 已知目录/枢纽域名：URL 先验加分（冷启动锚点）
+    HUB_DOMAINS: [
+      'websdr.org', 'kiwisdr.com', 'sdr.hu', 'rx-tx.info', 'satnogs.org',
+      'network.satnogs.org', 'github.com', 'sourceforge.net', 'gitlab.com',
+    ],
+    // URL 路径/锚文本正向关键词（目录/列表/实例线索）
+    URL_POSITIVE: [
+      'sdr', 'websdr', 'kiwisdr', 'openwebrx', 'receiver', 'receivers', 'station',
+      'stations', 'directory', 'list', 'index', 'map', 'nodes', 'network',
+      'spectrum', 'radio', 'adsb', 'ais', 'satnogs', 'phantomsdr', 'web-888',
+    ],
+    // URL 路径/锚文本负向关键词（登录/购物/隐私等噪声）
+    URL_NEGATIVE: [
+      'login', 'signin', 'signup', 'register', 'cart', 'checkout', 'account',
+      'privacy', 'terms', 'advertis', 'sponsor', 'donate', 'subscribe',
+    ],
+    // 词面相关度用主题词（M2 兜底，M3 由 BGE-M3 语义相关度替代）
+    TOPIC_KEYWORDS: [
+      'sdr', 'websdr', 'kiwisdr', 'openwebrx', 'phantomsdr', 'web-888', 'satnogs',
+      'receiver', 'transceiver', 'spectrum', 'waterfall', 'shortwave', 'hf', 'vhf',
+      'radio', 'antenna', 'adsb', 'ais', 'ham', 'amateur radio', 'ground station',
+    ],
+  },
 } as const;
 
 /** 合并：env 凭证 + config 常量。代码用 settings.XXX 访问。 */
