@@ -76,6 +76,24 @@ describe('buildSnapshot', () => {
     expect(s.recentPages.length).toBe(3);
     db.close();
   });
+
+  it('aggregates multi-provider labels deterministically (asset if any provider says so)', () => {
+    const db = freshDb();
+    const url = 'https://m.com/p';
+    const norm = normalizeUrl(url);
+    const h = urlHash(norm);
+    db.prepare(
+      `INSERT INTO pages (url_hash, url, normalized_url, domain, status, title, text, fetched_at)
+       VALUES (?, ?, ?, ?, 'ok', 't', 'body', ?)`,
+    ).run(h, url, norm, 'm.com', new Date().toISOString());
+    // 两个 provider 判定分歧：一个说非资产、一个说资产 → MAX 聚合应记为资产。
+    db.prepare(`INSERT INTO page_labels (url_hash, provider, is_asset, is_discovery, role, model) VALUES (?, 'glm-5.2', 0, 0, 'other', 'glm-5.2')`).run(h);
+    db.prepare(`INSERT INTO page_labels (url_hash, provider, is_asset, is_discovery, role, model) VALUES (?, 'deepseek-pro', 1, 0, 'asset', 'deepseek-pro')`).run(h);
+    const s = buildSnapshot(db);
+    expect(s.recentPages.length).toBe(1);
+    expect(s.recentPages[0].isAsset).toBe(1);
+    db.close();
+  });
 });
 
 describe('handleRequest', () => {

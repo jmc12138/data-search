@@ -120,10 +120,12 @@ function recentEntities(db: DB, limit: number): RecentEntity[] {
 function recentPages(db: DB, limit: number): RecentPage[] {
   return db
     .prepare(
+      // 一个 url_hash 可能有多条 page_labels（每 provider 一行），用 MAX 聚合成确定值：
+      // 任一 provider 判 asset/discovery 即记为 1，避免裸列取到不确定行。
       `SELECT p.url AS url, p.domain AS domain, p.status AS status,
-              l.is_asset AS isAsset, l.is_discovery AS isDiscovery, l.role AS role,
-              f.source AS source,
-              CASE WHEN e.url_hash IS NULL THEN 0 ELSE 1 END AS extracted,
+              MAX(l.is_asset) AS isAsset, MAX(l.is_discovery) AS isDiscovery, MAX(l.role) AS role,
+              MAX(f.source) AS source,
+              MAX(CASE WHEN e.url_hash IS NULL THEN 0 ELSE 1 END) AS extracted,
               p.fetched_at AS fetchedAt
        FROM pages p
        LEFT JOIN page_labels l ON l.url_hash = p.url_hash
