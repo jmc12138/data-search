@@ -11,6 +11,10 @@ const EnvSchema = z.object({
   // 智谱 GLM（Anthropic Messages 端点，国内直连）
   ZHIPU_API_KEY: z.string().default(''),
   ZHIPU_BASE_URL: z.string().url(),
+  // 本地训练好的 Qwen4B 分类服务（Qwen4B embedding + 分类器头）。
+  // 一个 HTTP 服务：POST {domain,title,text} → 返回标签。默认本机直连。
+  QWEN_CLASSIFIER_URL: z.string().url().default('http://127.0.0.1:8000/classify'),
+  QWEN_API_KEY: z.string().default(''), // 可选：Bearer 鉴权，本地服务通常留空
   SERPER_API_KEY: z.string().default(''),
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
@@ -27,9 +31,17 @@ export const config = {
 
   // ---- 智谱 GLM（走 Anthropic 兼容端点，coding plan 覆盖 glm-5.2，国内直连）----
   ZHIPU_MODEL: 'glm-5.2', // 智谱 GLM-5.2
+
+  // ---- 本地 Qwen4B 分类模型（训练好的权重：Qwen4B embedding + 分类器头）----
+  // 训练产物默认落在 /data/datasearch-models/ 下；此路径记入 page_labels.model 列做溯源，
+  // 也是分类服务实际加载的权重目录。换模型版本改这里（并让服务加载对应权重）。
+  QWEN_MODEL_PATH: '/data/datasearch-models/qwen4b-lora-v1-merged',
+  QWEN_REQUEST_TIMEOUT_MS: 30_000, // 分类服务单请求超时
+
   LABEL_CONCURRENCY: {
     'glm-5.2': 5,
     'deepseek-pro': 500,
+    'qwen4b': 8, // 本地单卡推理，按显存/吞吐调整
   },
 
   // ---- Serper 检索 ----

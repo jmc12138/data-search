@@ -1,7 +1,9 @@
 import {
   labelModel,
+  usageBucketFor,
   parseJsonLoose,
   addUsage,
+  MODEL_QWEN,
   type LabelProvider,
 } from '../llm.js';
 import {
@@ -13,6 +15,7 @@ import {
   stripFences,
   type LinkInfo,
 } from '../classification/prompt.js';
+import { classifyPageViaQwen } from '../classification/qwen-classifier.js';
 import type { PageLabel } from '../taxonomy.js';
 
 export interface ClassifierInput {
@@ -29,11 +32,9 @@ export interface Classifier {
 }
 
 /**
- * 大模型兜底分类器：复用 classify 的 system prompt / few-shot / 解析，
- * 默认 provider 与离线打标一致（glm-5.2 / deepseek-pro）。
- * 训练好的 Qwen3-4B LoRA 上线后，只需实现同一 Classifier 接口替换即可。
+ * 大模型分类器：复用 classify 的 system prompt / few-shot / 解析，走 glm-5.2 / deepseek-pro。
  */
-export function llmClassifier(provider: LabelProvider): Classifier {
+export function llmClassifier(provider: Exclude<LabelProvider, 'qwen4b'>): Classifier {
   const lm = labelModel(provider);
   return {
     provider,
@@ -47,7 +48,7 @@ export function llmClassifier(provider: LabelProvider): Classifier {
         ],
         lm.maxTokens,
       );
-      addUsage(provider === 'glm-5.2' ? 'glm' : 'pro', usage);
+      addUsage(usageBucketFor(provider), usage);
       if (!text.trim()) return null;
       const parsed = parseModelLabelOutput(
         normalizeModelLabelOutput(parseJsonLoose(stripFences(text))),
@@ -55,4 +56,29 @@ export function llmClassifier(provider: LabelProvider): Classifier {
       return parsed.success ? parsed.data : null;
     },
   };
+}
+
+/**
+ * 本地 Qwen4B 分类器：训练好的「encoder + 5 分类头」，走 training/serve.py 起的 HTTP 服务
+ * （POST {domain,title,text} → 五维标签）。不产实体名/证据，走后续抽取阶段。
+ */
+export function qwenClassifier(): Classifier {
+  return {
+    provider: 'qwen4b',
+    model: MODEL_QWEN,
+    async classify(page) {
+      const label = await classifyPageViaQwen({
+        domain: page.domain,
+        title: page.title,
+        text: page.text,
+      });
+      addUsage('qwen', undefined); // 本地推理无 token 计费，仅计调用数
+      return label;
+    },
+  };
+}
+
+/** 按 provider 选分类器：qwen4b 走本地分类服务，其余走 LLM。 */
+export function makeClassifier(provider: LabelProvider): Classifier {
+  return provider === 'qwen4b' ? qwenClassifier() : llmClassifier(provider);
 }

@@ -10,7 +10,7 @@ import { SqliteStore } from './storage/sqlite-store.js';
 import { FrontierStore, type FrontierRow } from './frontier/frontier-store.js';
 import { scoreCandidate, type ParentSignal } from './frontier/scorer.js';
 import { makeSemanticScorer, type SemanticScorer } from './frontier/semantic.js';
-import { llmClassifier, type Classifier } from './crawl/classifier.js';
+import { makeClassifier, type Classifier } from './crawl/classifier.js';
 import { RobotsGate } from './crawl/robots.js';
 import { LabelRepository } from './classification/label-repository.js';
 import { isLabelProvider, type LabelProvider } from './llm.js';
@@ -272,7 +272,7 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   const frontier = new FrontierStore(db);
   const labels = new LabelRepository(db);
   const metricsStore = new MetricsStore(db);
-  const classifier = args.classify ? llmClassifier(args.provider) : null;
+  const classifier = args.classify ? makeClassifier(args.provider) : null;
   const scorer = args.semantic ? await makeSemanticScorer() : null;
   const robots = args.robots ? new RobotsGate() : null;
 
@@ -370,7 +370,7 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
     else if (t === '--out') a.outDir = parseRequiredString(argv[++i], '--out');
     else if (t === '--provider') {
       const v = parseRequiredString(argv[++i], '--provider');
-      if (!isLabelProvider(v)) throw new ArgError(`--provider 必须是 glm-5.2 或 deepseek-pro，收到: ${v}`);
+      if (!isLabelProvider(v)) throw new ArgError(`--provider 必须是 glm-5.2、deepseek-pro 或 qwen4b，收到: ${v}`);
       a.provider = v;
     } else if (t === '--mode') {
       const v = parseRequiredString(argv[++i], '--mode');

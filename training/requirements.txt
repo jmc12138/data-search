@@ -4,3 +4,6 @@
 #   python3 -m pip install --user --force-reinstall torch==2.6.0 torchvision==0.21.0 \
 #       --index-url https://download.pytorch.org/whl/cu124
 peft>=0.11.0
+# serve.py 起 HTTP 分类服务用（data-search Node 侧 POST /classify 调它）
+fastapi>=0.110.0
+uvicorn>=0.29.0

@@ -47,6 +47,10 @@ describe('command argument parsers', () => {
     });
   });
 
+  it('accepts the local qwen4b provider', () => {
+    expect(parseClassifyArgs(['--model', 'qwen4b']).model).toBe('qwen4b');
+  });
+
   it('rejects invalid model and concurrency values', () => {
     expect(() => parseClassifyArgs(['--model', 'unknown'])).toThrow(ArgError);
     expect(() => parseClassifyArgs(['--concurrency', '0'])).toThrow(ArgError);

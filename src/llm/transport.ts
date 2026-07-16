@@ -30,7 +30,7 @@ export function initProxy(): void {
   proxyReady = true;
 }
 
-const labelDispatcher = new Agent({
+export const labelDispatcher = new Agent({
   connections: 6,
   connectTimeout: 30_000,
   keepAliveTimeout: 60_000,
@@ -73,7 +73,7 @@ export function sanitizeUnicode(input: string): string {
 }
 
 /** LLM 调用重试策略：与 fetcher/http.ts 同走 p-retry，指数退避 2s 起步、封顶 30s、带随机抖动。 */
-const LLM_RETRY_OPTS = {
+export const LLM_RETRY_OPTS = {
   retries: 6,
   minTimeout: 2_000,
   maxTimeout: 30_000,
