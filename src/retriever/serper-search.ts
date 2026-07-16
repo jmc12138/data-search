@@ -69,6 +69,7 @@ export class SerperSearch implements Retriever {
       const { hits, organicCount } = await this.limit(async () => {
         const res = await fetch('https://google.serper.dev/search', {
           method: 'POST',
+          signal: AbortSignal.timeout(30_000),
           headers: {
             'X-API-KEY': settings.SERPER_API_KEY,
             'Content-Type': 'application/json',
