@@ -7,7 +7,6 @@ import {
 import {
   anthropicMessages,
   completeDeepseek,
-  completeOpenAIChat,
   type ChatMsg,
   type ChatUsage,
 } from './llm/transport.js';
@@ -33,7 +32,10 @@ export interface LabelModel {
   maxTokens?: number;
 }
 
-const LABEL_PROVIDERS: Record<LabelProvider, () => LabelModel> = {
+/** 走 LLM 文本补全的 provider（qwen4b 走本地分类服务，不在此列）。 */
+type ChatLabelProvider = Exclude<LabelProvider, 'qwen4b'>;
+
+const LABEL_PROVIDERS: Record<ChatLabelProvider, () => LabelModel> = {
   'deepseek-pro': () => ({
     provider: 'deepseek-pro',
     model: MODEL_PRO,
@@ -61,29 +63,18 @@ const LABEL_PROVIDERS: Record<LabelProvider, () => LabelModel> = {
         maxTokens ?? 8192,
       ),
   }),
-  'qwen4b': () => ({
-    provider: 'qwen4b',
-    model: MODEL_QWEN,
-    maxTokens: settings.QWEN_MAX_TOKENS,
-    complete: async (system, messages, maxTokens) =>
-      completeOpenAIChat(
-        'Qwen4B',
-        settings.QWEN_BASE_URL,
-        settings.QWEN_API_KEY,
-        MODEL_QWEN,
-        system,
-        messages,
-        maxTokens ?? settings.QWEN_MAX_TOKENS,
-      ),
-  }),
 };
 
 export function isLabelProvider(value: string): value is LabelProvider {
-  return value in LABEL_PROVIDERS;
+  return (LABEL_PROVIDER_NAMES as readonly string[]).includes(value);
 }
 
 export function labelModel(provider: LabelProvider): LabelModel {
-  return LABEL_PROVIDERS[provider]();
+  const factory = LABEL_PROVIDERS[provider as ChatLabelProvider];
+  if (!factory) {
+    throw new Error(`provider ${provider} 不走 LLM 文本补全（qwen4b 走本地分类服务）`);
+  }
+  return factory();
 }
 
 /** provider → usage 统计分桶：本地 qwen4b 与订阅 glm 一样不按量计费。 */

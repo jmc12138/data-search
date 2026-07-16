@@ -7,6 +7,7 @@
  * 用法: npm run probe
  */
 import { completeDeepseek, labelModel, initProxy, MODEL_FLASH, MODEL_PRO, MODEL_ZHIPU, MODEL_QWEN } from './llm.js';
+import { classifyPageViaQwen } from './classification/qwen-classifier.js';
 import { settings } from './config.js';
 
 type Result = { name: string; ok: boolean; detail: string };
@@ -31,7 +32,7 @@ async function main(): Promise<void> {
   console.log(`代理: HTTPS_PROXY=${settings.HTTPS_PROXY || '(空, 直连)'}`);
   console.log(`NO_PROXY=${settings.NO_PROXY}`);
   console.log(`模型: flash=${MODEL_FLASH}  pro=${MODEL_PRO}  zhipu=${MODEL_ZHIPU}`);
-  console.log(`本地 Qwen: ${MODEL_QWEN} @ ${settings.QWEN_BASE_URL}\n`);
+  console.log(`本地 Qwen4B 分类服务: ${MODEL_QWEN} @ ${settings.QWEN_CLASSIFIER_URL}\n`);
 
   const results: Result[] = [];
 
@@ -80,20 +81,19 @@ async function main(): Promise<void> {
     );
   }
 
-  // ①'' 本地 Qwen4B 分类模型（OpenAI 兼容端点）。仅在显式配置 QWEN_BASE_URL 时验证，
-  // 避免默认无本地推理服务时误报失败。
-  if (!process.env.QWEN_BASE_URL) {
-    console.log('⚪ QWEN_BASE_URL 未显式配置，跳过本地 Qwen4B 验证（默认离线打标不依赖它）\n');
+  // ①'' 本地 Qwen4B 分类服务（training/serve.py：encoder + 分类头，POST /classify）。
+  // 仅在显式配置 QWEN_CLASSIFIER_URL 时验证，避免默认无本地服务时误报失败。
+  if (!process.env.QWEN_CLASSIFIER_URL) {
+    console.log('⚪ QWEN_CLASSIFIER_URL 未显式配置，跳过本地 Qwen4B 分类服务验证（默认离线打标不依赖它）\n');
   } else {
     results.push(
-      await check(`本地 Qwen4B (${MODEL_QWEN} @ ${settings.QWEN_BASE_URL})`, async () => {
-        const LM = labelModel('qwen4b');
-        const { text, usage } = await LM.complete(
-          'You are a connectivity probe.',
-          [{ role: 'user', content: '只回复两个字符: OK' }],
-          64,
-        );
-        return `content=${JSON.stringify(text)} in=${usage.prompt_tokens} out=${usage.completion_tokens}`;
+      await check(`本地 Qwen4B 分类服务 (${MODEL_QWEN} @ ${settings.QWEN_CLASSIFIER_URL})`, async () => {
+        const label = await classifyPageViaQwen({
+          domain: 'probe.local',
+          title: 'connectivity probe',
+          text: '这是一段用于连通性探测的示例网页正文。',
+        });
+        return `label: asset=${label.is_asset} discovery=${label.is_discovery} role=${label.role ?? '-'}`;
       }),
     );
   }

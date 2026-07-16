@@ -11,9 +11,11 @@ import {
   tokenSnapshot,
   estimatedCostUsd,
   runConcurrent,
+  MODEL_QWEN,
   type LabelModel,
   type LabelProvider,
 } from './llm.js';
+import { classifyPageViaQwen } from './classification/qwen-classifier.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
 import {
@@ -66,6 +68,13 @@ async function classifyOne(row: ClassificationPage, text: string | null, lm: Lab
     return null;
   }
   return { label: parsed.data, rawJson: raw };
+}
+
+/** qwen4b：调本地分类服务给单页打标（rawJson 存归一化后的标签 JSON）。 */
+async function classifyOneQwen(row: ClassificationPage, text: string | null): Promise<Classified | null> {
+  const label = await classifyPageViaQwen({ domain: row.domain, title: row.title, text });
+  addUsage('qwen', undefined); // 本地推理无 token 计费，仅计调用数
+  return { label, rawJson: JSON.stringify(label) };
 }
 
 export interface ClassifyArgs {
@@ -143,9 +152,12 @@ export function providerConcurrency(
 async function runProvider(db: DB, provider: LabelProvider, args: ClassifyArgs): Promise<void> {
   const repository = new LabelRepository(db);
   const rows = repository.selectPages(provider, args);
-  const lm = labelModel(provider);
+  // qwen4b 走本地分类服务（encoder + 分类头），其余走 LLM 文本补全。
+  const isQwen = provider === 'qwen4b';
+  const lm = isQwen ? null : labelModel(provider);
+  const modelId = isQwen ? MODEL_QWEN : lm!.model;
   const concurrency = providerConcurrency(provider, args);
-  console.log(pc.cyan(`[classify] ${provider} 待分类 ${rows.length} 页 | 模型 ${lm.model} | 并发 ${concurrency}${args.dryRun ? ' | DRY-RUN' : ''}`));
+  console.log(pc.cyan(`[classify] ${provider} 待分类 ${rows.length} 页 | 模型 ${modelId} | 并发 ${concurrency}${args.dryRun ? ' | DRY-RUN' : ''}`));
   if (!rows.length) return;
 
   const writeLabel = (
@@ -154,7 +166,7 @@ async function runProvider(db: DB, provider: LabelProvider, args: ClassifyArgs):
     rawJson: string,
   ): void => {
     if (!args.dryRun) {
-      repository.saveLabel(row, provider, lm.model, label, rawJson);
+      repository.saveLabel(row, provider, modelId, label, rawJson);
     }
   };
 
@@ -171,11 +183,10 @@ async function runProvider(db: DB, provider: LabelProvider, args: ClassifyArgs):
   await runConcurrent(
     liveRows.map((row) => async () => {
       // 惰性加载正文：内存峰值从 O(全部待分类页正文) 降为 O(并发数×单页)。
-      const classified = await classifyOne(
-        row,
-        repository.textOf(row.url_hash),
-        lm,
-        repository.linksFor(row.url_hash),
+      const text = repository.textOf(row.url_hash);
+      const classified = await (isQwen
+        ? classifyOneQwen(row, text)
+        : classifyOne(row, text, lm!, repository.linksFor(row.url_hash))
       ).catch((error) => {
         console.error(pc.red(`  ✗ ${row.domain}: ${(error as Error).message}`));
         return null;
