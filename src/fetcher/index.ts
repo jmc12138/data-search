@@ -4,6 +4,11 @@ import { httpGet, decodeBody } from './http.js';
 import { extract } from './extract.js';
 import { extractPdf } from './pdf.js';
 
+/** 取错误消息首行并截断，用于 skip_reason（避免整段堆栈污染记录）。 */
+function briefError(e: unknown, max: number): string {
+  return (e as Error).message.split('\n')[0].slice(0, max);
+}
+
 /** 抓取单个 URL → Page（ok 或 skipped）。失败不抛，记 skip_reason。 */
 export async function fetchPage(url: string): Promise<Page> {
   const fetchedAt = new Date().toISOString();
@@ -21,7 +26,7 @@ export async function fetchPage(url: string): Promise<Page> {
   try {
     res = await httpGet(url);
   } catch (e) {
-    return { ...base, skipReason: `fetch: ${(e as Error).message.split('\n')[0].slice(0, 200)}` };
+    return { ...base, skipReason: `fetch: ${briefError(e, 200)}` };
   }
 
   if (res.status >= 400) {
@@ -43,7 +48,7 @@ export async function fetchPage(url: string): Promise<Page> {
       if (!text) return { ...base, httpStatus: res.status, contentType: ct, skipReason: 'empty/scanned pdf' };
       return pageOk(url, res, ct, text, '', []);
     } catch (e) {
-      return { ...base, httpStatus: res.status, contentType: ct, skipReason: `pdf: ${(e as Error).message.split('\n')[0].slice(0, 160)}` };
+      return { ...base, httpStatus: res.status, contentType: ct, skipReason: `pdf: ${briefError(e, 160)}` };
     }
   }
 

@@ -101,11 +101,13 @@ export async function expandCandidates(
     ? { classified: true, isAsset: label.is_asset, isDiscovery: label.is_discovery, role: label.role }
     : { classified: false };
 
-  // 去重 + 过滤黑名单/已抓/已在队，避免无谓打分。
+  // 去重 + 过滤黑名单/已抓/已在队，避免无谓打分。顺带在同一遍里建 anchor 映射（每链只归一化一次）。
   const seen = new Set<string>();
+  const anchorsByUrl = new Map<string, string>();
   const candidates: Array<{ url: string; normalizedUrl: string; domain: string }> = [];
   for (const l of links) {
     const nu = normalizeUrl(l.url);
+    anchorsByUrl.set(nu, l.anchor); // 与原实现一致：同一 URL 多次出现取最后一个锚文本
     const hash = urlHash(nu);
     if (seen.has(hash)) continue;
     seen.add(hash);
@@ -115,8 +117,6 @@ export async function expandCandidates(
     candidates.push({ url: l.url, normalizedUrl: nu, domain: dom });
   }
   if (!candidates.length) return [];
-
-  const anchorsByUrl = new Map(links.map((l) => [normalizeUrl(l.url), l.anchor] as const));
   const semantics = !bfs && scorer
     ? await scorer.relevanceBatch(candidates.map((c) => `${anchorsByUrl.get(c.normalizedUrl) ?? ''} ${c.url}`))
     : candidates.map(() => undefined);
