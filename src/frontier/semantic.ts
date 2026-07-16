@@ -1,4 +1,5 @@
 import pc from 'picocolors';
+import pLimit from 'p-limit';
 import { settings } from '../config.js';
 
 /** 把文本批量编码成稠密向量（bge-m3）。加载失败时上层回退到词面相关度。 */
@@ -66,16 +67,36 @@ export class SemanticScorer {
     return similarityToScore(cosineSim(v, this.centroid));
   }
 
-  /** 批量相关度，供一页多外链一次编码。 */
+  /** 批量相关度，供一页多外链一次编码。空白文本与 relevance() 一致记 0，不进前向。 */
   async relevanceBatch(texts: string[]): Promise<number[]> {
     if (!this.ready() || !texts.length) return texts.map(() => 0);
-    const vecs = await this.embed(texts);
-    return vecs.map((v) => similarityToScore(cosineSim(v, this.centroid)));
+    const out = texts.map(() => 0);
+    const idx: number[] = [];
+    const nonEmpty: string[] = [];
+    texts.forEach((t, i) => {
+      if (t.trim()) {
+        idx.push(i);
+        nonEmpty.push(t);
+      }
+    });
+    if (nonEmpty.length) {
+      const vecs = await this.embed(nonEmpty);
+      vecs.forEach((v, j) => {
+        out[idx[j]] = similarityToScore(cosineSim(v, this.centroid));
+      });
+    }
+    return out;
   }
 }
 
 /** 嵌入 LRU 缓存上限（锚文本 "Home"/"About" 等高频重复，命中即省一次前向）。 */
 export const EMBED_CACHE_MAX = 4096;
+
+/** 单次前向的文本数上限（大页外链分块前向，避免单次巨型 forward 长时间吃满 CPU）。 */
+export const EMBED_FORWARD_BATCH = 16;
+
+/** 全局同时在飞的前向数上限：与抓取 worker 数解耦，防几十个并发 BGE 推理饿死事件循环/HTTP。 */
+export const EMBED_CONCURRENCY = 2;
 
 /**
  * 给 embedder 套 LRU 缓存：命中的文本不再前向，未命中的去重后一次批量前向。
@@ -98,12 +119,25 @@ export function withEmbedCache(embed: Embedder, max: number = EMBED_CACHE_MAX): 
         missing.push(t);
       }
     }
+    // 先把命中项固定到 resolved，再写缓存/驱逐：即使本批新文本多到把刚算的项驱逐出去，
+    // 返回给调用方的仍是真实向量（不会退化成空向量/中位分）。
+    const resolved = new Map<string, number[]>();
+    for (const t of texts) {
+      const hit = cache.get(t);
+      if (hit) resolved.set(t, hit);
+    }
     if (missing.length) {
       const vecs = await embed(missing);
-      missing.forEach((t, i) => cache.set(t, vecs[i] ?? []));
+      if (vecs.length !== missing.length) {
+        throw new Error(`embedder 返回 ${vecs.length} 个向量，期望 ${missing.length}`);
+      }
+      missing.forEach((t, i) => {
+        resolved.set(t, vecs[i]);
+        cache.set(t, vecs[i]);
+      });
       while (cache.size > max) cache.delete(cache.keys().next().value as string);
     }
-    return texts.map((t) => cache.get(t) ?? []);
+    return texts.map((t) => resolved.get(t)!);
   };
 }
 
@@ -118,13 +152,21 @@ export async function makeBgeEmbedder(): Promise<Embedder | null> {
     mod.env.remoteHost = 'https://hf-mirror.com';
     const pipeline = mod.pipeline ?? mod.default?.pipeline;
     const extractor: any = await pipeline('feature-extraction', 'Xenova/bge-m3');
-    // 数组输入一次前向（批量比逐条快数倍）；[n, dim] 张量按行还原。
+    // 数组输入批量前向（比逐条快数倍）；[n, dim] 张量按行还原。
+    // 分块 + 全局并发闸：BGE 前向是 CPU 重活，不限制时几十个抓取 worker 同时触发推理
+    // 会饿死事件循环，拖停 fetch/DNS（页面卡在 fetching）。
+    const gate = pLimit(EMBED_CONCURRENCY);
     const embed: Embedder = async (texts: string[]) => {
       if (!texts.length) return [];
-      const res: any = await extractor(texts, { pooling: 'mean', normalize: true });
-      const data = Array.from((res?.data ?? res) as ArrayLike<number>).map(Number);
-      const dim = data.length / texts.length;
-      return texts.map((_, i) => data.slice(i * dim, (i + 1) * dim));
+      const out: number[][] = [];
+      for (let i = 0; i < texts.length; i += EMBED_FORWARD_BATCH) {
+        const part = texts.slice(i, i + EMBED_FORWARD_BATCH);
+        const res: any = await gate(() => extractor(part, { pooling: 'mean', normalize: true }));
+        const data = Array.from((res?.data ?? res) as ArrayLike<number>).map(Number);
+        const dim = data.length / part.length;
+        for (let j = 0; j < part.length; j++) out.push(data.slice(j * dim, (j + 1) * dim));
+      }
+      return out;
     };
     return withEmbedCache(embed);
   } catch (e) {

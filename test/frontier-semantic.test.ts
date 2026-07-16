@@ -65,6 +65,20 @@ describe('SemanticScorer', () => {
     const scorer = await SemanticScorer.create(toy, ['sdr']);
     expect(await scorer.relevance('   ')).toBe(0);
   });
+
+  it('relevanceBatch 空白文本与 relevance 一致记 0，不进前向', async () => {
+    const seen: string[] = [];
+    const spy: Embedder = async (texts) => {
+      seen.push(...texts);
+      return toy(texts);
+    };
+    const scorer = await SemanticScorer.create(spy, ['sdr']);
+    seen.length = 0;
+    const batch = await scorer.relevanceBatch(['sdr receiver', '   ', '']);
+    expect(batch[1]).toBe(0);
+    expect(batch[2]).toBe(0);
+    expect(seen).toEqual(['sdr receiver']); // 空白项未送入 embedder
+  });
 });
 
 describe('withEmbedCache', () => {
@@ -93,5 +107,18 @@ describe('withEmbedCache', () => {
     await embed(['c']); // 淘汰 'b'
     await embed(['b']);
     expect(forwarded).toEqual(['a', 'b', 'c', 'b']);
+  });
+
+  it('单批新文本超过容量时仍返回真实向量（不因自驱逐退化成空向量）', async () => {
+    const inner: Embedder = async (texts) => texts.map((t) => [t.length]);
+    const embed = withEmbedCache(inner, 2);
+    const vecs = await embed(['a', 'bb', 'ccc', 'dddd']); // 4 个新文本 > 容量 2
+    expect(vecs).toEqual([[1], [2], [3], [4]]);
+  });
+
+  it('embedder 返回向量数不足时抛错（不静默填空）', async () => {
+    const inner: Embedder = async () => [[1]];
+    const embed = withEmbedCache(inner);
+    await expect(embed(['a', 'b'])).rejects.toThrow(/向量/);
   });
 });
