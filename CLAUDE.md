@@ -147,7 +147,7 @@ ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量�
 | 项 | 值 |
 |---|---|
 | 权重目录 / model id | `src/config.ts` 的 `QWEN_MODEL_PATH`，默认 `/data/datasearch-models/qwen4b-lora-v1-merged`（记入 `page_labels.model`）|
-| 端点 | `.env` 的 `QWEN_CLASSIFIER_URL`，默认 `http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer`（Triton）；简易服务用 `http://127.0.0.1:8000/classify` |
+| 端点 | `.env` 的 `QWEN_CLASSIFIER_URL`，默认 `http://127.0.0.1:8000/classify`（简易 serve.py）；Triton 用 `http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer` |
 | 认证 | `.env` 的 `QWEN_API_KEY`（可选 Bearer；serve.py 设了同名环境变量则强制校验，本地服务通常留空）|
 | 并发 | `src/config.ts` 的 `LABEL_CONCURRENCY['qwen4b']`（默认 8）|
 | 单请求超时 | `src/config.ts` 的 `QWEN_REQUEST_TIMEOUT_MS`（默认 30000）|
@@ -183,8 +183,8 @@ QWEN_RUN_DIR=/data/datasearch-models/qwen4b-lora-v1-merged \
 QWEN_CLASSIFIER_URL=http://127.0.0.1:8000/classify npm run classify -- --model qwen4b
 ```
 注意：serve.py 全局锁串行推理，并发高了只会排队（建议 `--concurrency 1`～`2`）；生产用 Triton。
-换模型版本只需改 `QWEN_MODEL_PATH`（并让服务加载对应权重）。`npm run probe` 在显式设了
-`QWEN_CLASSIFIER_URL` 时会额外验证本地分类服务连通性。
+换模型版本只需改 `QWEN_MODEL_PATH`（并让服务加载对应权重）。`npm run probe` 会对实际生效的
+`QWEN_CLASSIFIER_URL`（含默认值）做就绪探测：服务可达或显式设了 env 就验证，否则跳过。
 
 > 注：LLM provider（glm-5.2 / deepseek-pro）走 `src/llm.ts` 的 `labelModel().complete()`；GLM 走
 > Anthropic Messages（`max_tokens=8192`、429/5xx 退避重试），DeepSeek pro 走 OpenAI（`max_tokens=384000`）。
