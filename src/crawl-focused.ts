@@ -260,7 +260,11 @@ async function processRow(
     text = page?.text ?? null;
     links = store.outLinks(hash);
   } else {
-    const p = await domainGate(domain, () => fetchPage(row.url));
+    // 抓取阶段独立硬超时：在域闸内计时（排队等待不占额度），卡死的 DNS/TLS 20s 快速失败
+    // 而不是烧满整页 120s；即便底层 fetch 挂死，闸门槽位也随超时释放。
+    const p = await domainGate(domain, () =>
+      withTimeout(fetchPage(row.url), settings.FOCUS_FETCH_TIMEOUT_MS, `fetch ${row.url}`),
+    );
     const { rawHtmlPath } = await savePageArtifacts(p, nu, dirs.raw, dirs.text);
     p.rawHtml = undefined; // 落盘后尽早释放大 HTML 字符串
     const htmlRel = rawHtmlPath ? relative(process.cwd(), rawHtmlPath) : undefined;
