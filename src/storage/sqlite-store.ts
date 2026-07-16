@@ -122,12 +122,13 @@ export class SqliteStore implements Store {
 
   /** 批量取页面状态：返回 hash → status（不存在的 hash 不出现在结果里）。 */
   statusesOf(hashes: string[]): Map<string, string> {
+    // 固定 500 个占位符走 stmt 缓存只 prepare 一次；不足的块用首个 hash 补齐（IN 重复值无影响）。
+    const sql = `SELECT url_hash, status FROM pages WHERE url_hash IN (${Array(500).fill('?').join(',')})`;
     const out = new Map<string, string>();
     for (let i = 0; i < hashes.length; i += 500) {
       const chunk = hashes.slice(i, i + 500);
-      const rows = this.db
-        .prepare(`SELECT url_hash, status FROM pages WHERE url_hash IN (${chunk.map(() => '?').join(',')})`)
-        .all(...chunk) as Array<{ url_hash: string; status: string }>;
+      const padded = chunk.length === 500 ? chunk : [...chunk, ...Array(500 - chunk.length).fill(chunk[0])];
+      const rows = this.stmt(sql).all(...padded) as Array<{ url_hash: string; status: string }>;
       for (const r of rows) out.set(r.url_hash, r.status);
     }
     return out;

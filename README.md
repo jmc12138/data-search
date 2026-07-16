@@ -78,9 +78,9 @@ curl http://127.0.0.1:8000/v2/health/ready
 npm run classify -- --model qwen4b
 ```
 
-Node 客户端按 `QWEN_CLASSIFIER_URL` 自动识别协议：默认 Triton（KServe v2，`/v2/models/qwen4b_classifier/infer`）；
-开发/调试可用简易 `training/serve.py`（FastAPI 全局锁串行，建议 `--concurrency 1~2`）：
-`QWEN_CLASSIFIER_URL=http://127.0.0.1:8000/classify`。详见 `CLAUDE.md` 和 `training/triton/`。
+Node 客户端按 `QWEN_CLASSIFIER_URL` 自动识别协议：默认简易 `training/serve.py`（`http://127.0.0.1:8000/classify`，
+FastAPI 全局锁串行，建议 `--concurrency 1~2`）；部署了 Triton 时设
+`QWEN_CLASSIFIER_URL=http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer`（KServe v2）。详见 `CLAUDE.md` 和 `training/triton/`。
 
 ### 4. 双模型比较
 

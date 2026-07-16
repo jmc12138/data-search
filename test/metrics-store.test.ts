@@ -31,7 +31,7 @@ describe('MetricsStore', () => {
     recordFetch(m, { depth: 1, source: 'outlink', ok: true, keep: false, asset: false, discovery: false });
     m.enqueued = 7;
     m.blocked = 2;
-    m.skipped = 1;
+    m.saturationSkipped = 1;
 
     const runId = store.saveRun(m, meta());
     expect(runId).toBeTruthy();
