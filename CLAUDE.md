@@ -133,9 +133,12 @@ ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量�
 推理走 `training/predict.py` 的 `predict_text`：逐块编码 → mean-pool → **每维 `logits[dim].argmax`** 解码，
 输出五维标签。这**不是生成式补全**，vLLM 的 `/v1/chat/completions` 调不到分类头。
 
-因此由 `training/serve.py` 起一个 HTTP 服务承载该模型；Node 侧
-（`src/classification/qwen-classifier.ts`）只做 HTTP 客户端：`POST /classify {domain,title,text}`
-→ 五维标签。`entity_name`/`evidence` 分类器不产（走后续抽取阶段），`confidence` 缺省记 1。
+服务端有两种承载方式，Node 侧（`src/classification/qwen-classifier.ts`）按 `QWEN_CLASSIFIER_URL` 自动识别：
+- **Triton（推荐，生产部署）**：`training/triton/` 的 Python backend，**动态 batching** 把并发请求
+  攒成 batch 一次 GPU 前向（`predict_texts`），吞吐远高于逐条串行；URL 含 `/v2/models/`（KServe v2 协议）。
+- **简易 serve.py（开发/调试）**：FastAPI 单进程全局锁串行，`POST /classify {domain,title,text}`。
+
+两种方式返回同一五维标签。`entity_name`/`evidence` 分类器不产（走后续抽取阶段），`confidence` 缺省记 1。
 本机推理无按量成本，仅计调用数记入 `qwen` 分桶。
 
 发送的 `text` 用 `composeText(title, body)` 组装，与 `build-dataset.ts` 训练时的 `text`
@@ -144,25 +147,42 @@ ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量�
 | 项 | 值 |
 |---|---|
 | 权重目录 / model id | `src/config.ts` 的 `QWEN_MODEL_PATH`，默认 `/data/datasearch-models/qwen4b-lora-v1-merged`（记入 `page_labels.model`）|
-| 端点 | `.env` 的 `QWEN_CLASSIFIER_URL`，默认 `http://127.0.0.1:8000/classify` |
+| 端点 | `.env` 的 `QWEN_CLASSIFIER_URL`，默认 `http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer`（Triton）；简易服务用 `http://127.0.0.1:8000/classify` |
 | 认证 | `.env` 的 `QWEN_API_KEY`（可选 Bearer，本地服务通常留空）|
 | 并发 | `src/config.ts` 的 `LABEL_CONCURRENCY['qwen4b']`（默认 8）|
 | 单请求超时 | `src/config.ts` 的 `QWEN_REQUEST_TIMEOUT_MS`（默认 30000）|
 
-契约：
+契约（两种服务同一标签体）：
 ```
+# 简易 serve.py
 POST /classify  {"domain":"...","title":"...","text":"..."}
   → {"is_asset":bool,"asset_type":str|null,"is_discovery":bool,
      "discovery_type":str|null,"role":str|null,"confidence"?:0~1}
+
+# Triton（KServe v2）
+POST /v2/models/qwen4b_classifier/infer
+  {"inputs":[{"name":"TEXT","shape":[1,1],"datatype":"BYTES","data":["<text>"]}]}
+  → {"outputs":[{"name":"LABEL","data":["<标签 JSON 字符串>"]}]}
 ```
 
-起本地分类服务（run 目录含 config.json / label2id.json / trainable_state.pt）：
+**Triton 部署（推荐）**（run 目录含 config.json / label2id.json / trainable_state.pt）：
+```bash
+# 需 nvidia-container-toolkit；镜像里已 COPY training/ 代码，权重目录挂载进容器
+docker compose -f training/triton/docker-compose.yml up -d --build
+curl -s http://127.0.0.1:8000/v2/health/ready   # 就绪检查
+npm run classify -- --model qwen4b
+```
+端口只绑 127.0.0.1（compose 里写死），不对外暴露；batch 上限/攒批等待在
+`training/triton/model_repository/qwen4b_classifier/config.pbtxt`（max_batch_size=32，20ms）。
+
+**简易服务（开发/调试）**：
 ```bash
 pip install -r training/requirements.txt   # fastapi + uvicorn
 QWEN_RUN_DIR=/data/datasearch-models/qwen4b-lora-v1-merged \
     python3 training/serve.py --host 0.0.0.0 --port 8000
-npm run classify -- --model qwen4b
+QWEN_CLASSIFIER_URL=http://127.0.0.1:8000/classify npm run classify -- --model qwen4b
 ```
+注意：serve.py 全局锁串行推理，并发高了只会排队（建议 `--concurrency 1`～`2`）；生产用 Triton。
 换模型版本只需改 `QWEN_MODEL_PATH`（并让服务加载对应权重）。`npm run probe` 在显式设了
 `QWEN_CLASSIFIER_URL` 时会额外验证本地分类服务连通性。
 

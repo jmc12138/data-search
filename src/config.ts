@@ -11,9 +11,9 @@ const EnvSchema = z.object({
   // 智谱 GLM（Anthropic Messages 端点，国内直连）
   ZHIPU_API_KEY: z.string().default(''),
   ZHIPU_BASE_URL: z.string().url(),
-  // 本地训练好的 Qwen4B 分类服务（Qwen4B embedding + 分类器头）。
-  // 一个 HTTP 服务：POST {domain,title,text} → 返回标签。默认本机直连。
-  QWEN_CLASSIFIER_URL: z.string().url().default('http://127.0.0.1:8000/classify'),
+  // 本地训练好的 Qwen4B 分类服务（Qwen4B embedding + 分类器头）。默认本机直连。
+  // 默认指向 Triton（training/triton/，动态 batching）；也兼容简易 serve.py 的 /classify（按 URL 自动识别）。
+  QWEN_CLASSIFIER_URL: z.string().url().default('http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer'),
   QWEN_API_KEY: z.string().default(''), // 可选：Bearer 鉴权，本地服务通常留空
   SERPER_API_KEY: z.string().default(''),
   HTTPS_PROXY: z.string().default(''),
@@ -41,7 +41,7 @@ export const config = {
   LABEL_CONCURRENCY: {
     'glm-5.2': 5,
     'deepseek-pro': 500,
-    'qwen4b': 8, // 本地单卡推理，按显存/吞吐调整
+    'qwen4b': 8, // Triton 动态 batching 下并发攒 batch 一次前向；简易 serve.py 串行时建议降到 1~2
   },
 
   // ---- Serper 检索 ----
