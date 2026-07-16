@@ -99,7 +99,7 @@ export class MetricsStore {
       discovery: metrics.discovery,
       enqueued: metrics.enqueued,
       blocked: metrics.blocked,
-      skipped: metrics.skipped,
+      skipped: metrics.saturationSkipped + metrics.errorSkipped,
       harvest_rate: harvestRate(metrics),
       keep_by_source_json: JSON.stringify(metrics.keepBySource ?? {}),
       by_depth_json: JSON.stringify(metrics.byDepth ?? {}),

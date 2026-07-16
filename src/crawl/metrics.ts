@@ -12,7 +12,10 @@ export interface CrawlMetrics {
   discovery: number;
   enqueued: number;
   blocked: number;
-  skipped: number;
+  /** 同域饱和跳过（done 超 PER_DOMAIN_CAP）。 */
+  saturationSkipped: number;
+  /** 处理异常/超时跳过（与饱和跳过分开计数，避免误标）。 */
+  errorSkipped: number;
   /** 各来源贡献的 keep 页数（seed/outlink/…），衡量外链扩展的产出。 */
   keepBySource: Partial<Record<FrontierSource, number>>;
   /** 各深度的 fetched / keep，观察相关度随深度的衰减。 */
@@ -29,7 +32,8 @@ export function newMetrics(mode: CrawlMode): CrawlMetrics {
     discovery: 0,
     enqueued: 0,
     blocked: 0,
-    skipped: 0,
+    saturationSkipped: 0,
+    errorSkipped: 0,
     keepBySource: {},
     byDepth: {},
   };
@@ -65,7 +69,7 @@ function pct(x: number): string {
 export function formatMetrics(m: CrawlMetrics): string {
   const lines = [
     `模式 ${m.mode} | 抓取 ${m.fetched} (ok ${m.ok}) | keep ${m.keep} (资产 ${m.asset} / 发现 ${m.discovery})`,
-    `harvest rate ${pct(harvestRate(m))} | 新入队 ${m.enqueued} | robots 拦 ${m.blocked} | 域饱和跳过 ${m.skipped}`,
+    `harvest rate ${pct(harvestRate(m))} | 新入队 ${m.enqueued} | robots 拦 ${m.blocked} | 域饱和跳过 ${m.saturationSkipped} | 错误跳过 ${m.errorSkipped}`,
   ];
   const sources = Object.entries(m.keepBySource);
   if (sources.length) lines.push('keep 来源: ' + sources.map(([s, c]) => `${s}=${c}`).join(' '));

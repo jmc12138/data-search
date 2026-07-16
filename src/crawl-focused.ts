@@ -129,7 +129,7 @@ export async function expandCandidates(
     : candidates.map(() => undefined);
 
   const out: ExpandCandidate[] = [];
-  // 同域出链很常见，域内已抓计数在一次展开内缓存，避免每条链都查库。
+  // 同域出链很常见，域内计数在一次展开内缓存，避免每条链都查库。
   const doneCounts = new Map<string, number>();
   const doneCountOf = (domain: string): number => {
     let n = doneCounts.get(domain);
@@ -139,19 +139,36 @@ export async function expandCandidates(
     }
     return n;
   };
+  // 同域 frontier 总量硬上限（入队侧拦截，防单域发散）；本次展开内新增的也计入。
+  const queueTotals = new Map<string, number>();
+  const queueTotalOf = (domain: string): number => {
+    let n = queueTotals.get(domain);
+    if (n === undefined) {
+      n = frontier.countForDomain(domain);
+      queueTotals.set(domain, n);
+    }
+    return n;
+  };
+  // 深度感知入队阈值：每多一跳抬一档，防深层低相关链仅靠父页价值项过线。
+  const enqueueThreshold = F.ENQUEUE_THRESHOLD + F.ENQUEUE_THRESHOLD_STEP * Math.max(0, depth - 1);
   candidates.forEach((c, i) => {
     if (bfs) {
       // 均匀优先级；BFS 用 FIFO 出队，优先级值不参与排序。
       out.push({ url: c.url, normalizedUrl: c.normalizedUrl, domain: c.domain, priority: 0.5, tunnelHops: 0, scores: {} });
       return;
     }
+    if (F.PER_DOMAIN_QUEUE_CAP > 0 && queueTotalOf(c.domain) >= F.PER_DOMAIN_QUEUE_CAP) return;
     const r = scoreCandidate(
       { url: c.url, anchor: anchorsByUrl.get(c.normalizedUrl) ?? '' },
       parent,
       { depth, siteDoneCount: doneCountOf(c.domain), semantic: semantics[i] },
     );
+    // 相关度门槛：本身不相关（语义/词面双标尺）且非枢纽域的候选不入队，
+    // 防目录页子链仅靠父页价值项（α·1.0=0.45）就把 google 等噪声域顶过阈值。
+    const minRel = semantics[i] !== undefined ? F.MIN_SEMANTIC_RELEVANCE : F.MIN_LEXICAL_RELEVANCE;
+    if (r.semantic < minRel && r.urlPrior < 0.5) return;
     const priority = r.priority * tunnelDecay;
-    if (priority < F.ENQUEUE_THRESHOLD) return;
+    if (priority < enqueueThreshold) return;
     out.push({
       url: c.url,
       normalizedUrl: c.normalizedUrl,
@@ -160,8 +177,25 @@ export async function expandCandidates(
       tunnelHops: childTunnel,
       scores: { parent: r.parentValue, semantic: r.semantic, url: r.urlPrior, tunnel: childTunnel },
     });
+    queueTotals.set(c.domain, queueTotalOf(c.domain) + 1);
   });
   return out;
+}
+
+/** 域闸 limiter 表容量上限：超过后驱逐空闲（无在飞/排队）的 limiter，长爬不致无界增长。 */
+export const DOMAIN_GATE_MAX = 2048;
+
+/** 给 Promise 套墙钟硬超时；超时抛错（调用方 catch 后标 skipped，释放 worker）。 */
+export async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} 超时 ${ms}ms`)), ms);
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** 每域并发闸门：同一域同时最多 n 个请求，避免全局并发集中打一个站触发 429/封禁。 */
@@ -171,6 +205,12 @@ export function makeDomainGate(perDomain: number): <T>(domain: string | null, ta
     if (!domain || perDomain <= 0) return task();
     let lim = limiters.get(domain);
     if (!lim) {
+      if (limiters.size >= DOMAIN_GATE_MAX) {
+        for (const [d, l] of limiters) {
+          if (l.activeCount === 0 && l.pendingCount === 0) limiters.delete(d);
+          if (limiters.size < DOMAIN_GATE_MAX) break;
+        }
+      }
       lim = pLimit(perDomain);
       limiters.set(domain, lim);
     }
@@ -199,7 +239,7 @@ async function processRow(
   // 同域饱和：超过单域上限直接跳过（种子 depth=0 豁免，保证起点能抓）。
   if (domain && row.depth > 0 && frontier.doneCountForDomain(domain) >= F.PER_DOMAIN_CAP) {
     frontier.mark(hash, 'skipped');
-    metrics.skipped++;
+    metrics.saturationSkipped++;
     return;
   }
 
@@ -294,6 +334,9 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   const store = new SqliteStore(db);
   store.init();
   const frontier = new FrontierStore(db);
+  // 上一轮异常退出可能留下永久 fetching 的孤儿行，启动时重置回 queued 续跑。
+  const stale = frontier.resetStaleFetching();
+  if (stale > 0) console.log(pc.yellow(`  ↻ 重置上轮遗留的 ${stale} 条 fetching 行回 queued`));
   const labels = new LabelRepository(db);
   const metricsStore = new MetricsStore(db);
   const classifier = args.classify ? makeClassifier(args.provider) : null;
@@ -344,11 +387,17 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
       claimed++;
       inflight++;
       try {
-        await processRow(row, store, frontier, labels, classifier, scorer, robots, dirs, metrics, domainGate);
+        // 单页全流程硬超时：卡死的页（DNS/TLS/域闸排队等）不会永久占住 worker，
+        // 也保证 Promise.all(workers) 必然 resolve，收尾（saveRun 落库）必达。
+        await withTimeout(
+          processRow(row, store, frontier, labels, classifier, scorer, robots, dirs, metrics, domainGate),
+          settings.FOCUS_ROW_TIMEOUT_MS,
+          row.url,
+        );
       } catch (e) {
-        // 处理中抛异常的页标 skipped（而非 done），统计与排查时能与正常完成区分。
+        // 处理中抛异常/超时的页标 skipped（而非 done），计入错误计数器（与域饱和跳过分开）。
         frontier.mark(row.url_hash, 'skipped');
-        metrics.skipped++;
+        metrics.errorSkipped++;
         console.error(pc.red(`  ✗ ${row.url}: ${(e as Error).message}`));
       } finally {
         inflight--;
@@ -357,7 +406,28 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
       if (processed % args.batch === 0 || processed >= args.maxPages) logProgress();
     }
   };
-  await Promise.all(Array.from({ length: settings.CONCURRENCY }, () => workerLoop()));
+  // 停滞看门狗：即便个别 worker 意外挂死（不可取消的 native 调用等），也强制进入收尾，保证汇总与 crawl_runs 落库。
+  let workersDone = false;
+  const allWorkers = Promise.all(Array.from({ length: settings.CONCURRENCY }, () => workerLoop())).then(() => {
+    workersDone = true;
+  });
+  const stallWatchdog = async (): Promise<void> => {
+    let last = processed;
+    let since = Date.now();
+    while (!workersDone) {
+      await sleep(1000);
+      if (processed !== last) {
+        last = processed;
+        since = Date.now();
+        continue;
+      }
+      if (Date.now() - since > settings.FOCUS_ROW_TIMEOUT_MS + 30_000) {
+        console.error(pc.red(`  ⚠ 检测到 ${inflight} 个 worker 停滞超限，强制收尾（本轮指标仍会落库；卡死行下次启动会重置回 queued）`));
+        return;
+      }
+    }
+  };
+  await Promise.race([allWorkers, stallWatchdog()]);
   if (processed % args.batch !== 0 && processed < args.maxPages) logProgress();
 
   const s = frontier.stats();
@@ -396,7 +466,7 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
     db: settings.DB_PATH,
     maxPages: 100,
     batch: 20,
-    provider: 'glm-5.2',
+    provider: 'qwen4b',
     semantic: true,
     classify: true,
     robots: true,

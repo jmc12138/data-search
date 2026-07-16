@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../src/storage/schema.js';
 import { SqliteStore } from '../src/storage/sqlite-store.js';
 import { FrontierStore } from '../src/frontier/frontier-store.js';
-import { expandCandidates, makeDomainGate } from '../src/crawl-focused.js';
+import { expandCandidates, makeDomainGate, withTimeout } from '../src/crawl-focused.js';
 import { normalizeUrl } from '../src/normalize.js';
 import type { FrontierRow } from '../src/frontier/frontier-store.js';
 import type { PageLabel } from '../src/taxonomy.js';
@@ -100,6 +100,47 @@ describe('expandCandidates', () => {
     expect(cands.length).toBeGreaterThanOrEqual(focusedCount);
     expect(new Set(cands.map((c) => c.priority)).size).toBe(1);
     expect(cands.every((c) => c.tunnelHops === 0)).toBe(true);
+  });
+});
+
+describe('expandCandidates 相关度门槛与同域上限', () => {
+  it('不相关的非枢纽域外链（google 等噪声）不入队，即便父页是目录', async () => {
+    const { store, frontier } = setup();
+    const noisy = [
+      { url: 'https://google.com/', anchor: 'search' },
+      { url: 'https://news.ycombinator.com/item?id=1', anchor: 'comments' },
+      { url: 'https://a.com/sdr/receivers', anchor: 'WebSDR receivers list' },
+    ];
+    const cands = await expandCandidates(row(), label(), noisy, frontier, store, null);
+    const urls = cands.map((c) => c.url);
+    expect(urls).toContain('https://a.com/sdr/receivers');
+    expect(urls).not.toContain('https://google.com/');
+    expect(urls).not.toContain('https://news.ycombinator.com/item?id=1');
+  });
+
+  it('同域 frontier 总量达到硬上限后，该域不再入队', async () => {
+    const { store, frontier } = setup();
+    // 预填满 a.com 的配额（PER_DOMAIN_QUEUE_CAP=300）
+    frontier.enqueue(
+      Array.from({ length: 300 }, (_, i) => ({
+        url: `https://a.com/p${i}`, normalizedUrl: normalizeUrl(`https://a.com/p${i}`),
+        domain: 'a.com', priority: 0.5, depth: 1, source: 'outlink' as const,
+      })),
+    );
+    const cands = await expandCandidates(
+      row(), label(),
+      [{ url: 'https://a.com/sdr/receivers-new', anchor: 'WebSDR receivers list' }],
+      frontier, store, null,
+    );
+    expect(cands).toHaveLength(0);
+  });
+});
+
+describe('withTimeout', () => {
+  it('按时完成原样返回；超时抛错', async () => {
+    await expect(withTimeout(Promise.resolve(42), 100, 'x')).resolves.toBe(42);
+    const hang = new Promise(() => {});
+    await expect(withTimeout(hang, 20, 'https://slow.example')).rejects.toThrow(/超时/);
   });
 });
 

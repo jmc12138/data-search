@@ -52,6 +52,9 @@ export class FrontierStore {
   private readonly markStmt: Statement;
   private readonly existsStmt: Statement;
   private readonly domainCountStmt: Statement;
+  private readonly domainTotalStmt: Statement;
+  private readonly resetFetchingStmt: Statement;
+  private knownStmt: Statement | null = null;
   private readonly dequeuePriority: Statement;
   private readonly dequeueFifo: Statement;
 
@@ -88,6 +91,15 @@ export class FrontierStore {
     this.domainCountStmt = db.prepare(
       "SELECT COUNT(*) c FROM crawl_frontier WHERE domain = ? AND status = 'done'",
     );
+    this.domainTotalStmt = db.prepare('SELECT COUNT(*) c FROM crawl_frontier WHERE domain = ?');
+    this.resetFetchingStmt = db.prepare(
+      "UPDATE crawl_frontier SET status = 'queued', updated_at = @now WHERE status = 'fetching'",
+    );
+  }
+
+  /** 把上一轮异常退出遗留的 fetching 行重置回 queued（启动时调用，卡死行可跨重启续跑），返回重置条数。 */
+  resetStaleFetching(): number {
+    return this.resetFetchingStmt.run({ now: new Date().toISOString() }).changes;
   }
 
   /** 入队一批候选，返回真正新增（此前不在队里）的条数。 */
@@ -142,18 +154,26 @@ export class FrontierStore {
     return (this.domainCountStmt.get(domain) as { c: number }).c;
   }
 
+  /** 某域在 frontier 的总行数（含 queued/done 等所有状态），用于入队侧同域硬上限。 */
+  countForDomain(domain: string): number {
+    return (this.domainTotalStmt.get(domain) as { c: number }).c;
+  }
+
   has(normalizedUrl: string): boolean {
     return this.existsStmt.get(urlHash(normalizedUrl)) !== undefined;
   }
 
   /** 批量存在性查询：返回已在 frontier 里的 url_hash 集合。 */
   knownHashes(hashes: string[]): Set<string> {
+    // 固定 500 个占位符只 prepare 一次；不足的块用首个 hash 补齐（IN 重复值无影响）。
+    const stmt = (this.knownStmt ??= this.db.prepare(
+      `SELECT url_hash FROM crawl_frontier WHERE url_hash IN (${Array(500).fill('?').join(',')})`,
+    ));
     const out = new Set<string>();
     for (let i = 0; i < hashes.length; i += 500) {
       const chunk = hashes.slice(i, i + 500);
-      const rows = this.db
-        .prepare(`SELECT url_hash FROM crawl_frontier WHERE url_hash IN (${chunk.map(() => '?').join(',')})`)
-        .all(...chunk) as Array<{ url_hash: string }>;
+      const padded = chunk.length === 500 ? chunk : [...chunk, ...Array(500 - chunk.length).fill(chunk[0])];
+      const rows = stmt.all(...padded) as Array<{ url_hash: string }>;
       for (const r of rows) out.add(r.url_hash);
     }
     return out;

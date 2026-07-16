@@ -89,6 +89,31 @@ describe('FrontierStore.mark / stats / domain', () => {
     db.close();
   });
 
+  it('countForDomain 统计该域全部状态的行数', () => {
+    const db = freshDb();
+    const f = new FrontierStore(db);
+    f.enqueue([entry('https://a.com/1', 0.5), entry('https://a.com/2', 0.4), entry('https://b.com/1', 0.3)]);
+    const rows = f.dequeue(1);
+    f.mark(rows[0].url_hash, 'done');
+    expect(f.countForDomain('a.com')).toBe(2);
+    expect(f.countForDomain('b.com')).toBe(1);
+    expect(f.countForDomain('c.com')).toBe(0);
+    db.close();
+  });
+
+  it('resetStaleFetching 把遗留 fetching 行重置回 queued，不碰其他状态', () => {
+    const db = freshDb();
+    const f = new FrontierStore(db);
+    f.enqueue([entry('https://a.com/1', 0.5), entry('https://a.com/2', 0.4)]);
+    const rows = f.dequeue(2);
+    f.mark(rows[0].url_hash, 'done');
+    expect(f.stats()).toMatchObject({ fetching: 1, done: 1, queued: 0 });
+    expect(f.resetStaleFetching()).toBe(1);
+    expect(f.stats()).toMatchObject({ fetching: 0, done: 1, queued: 1 });
+    expect(f.dequeue(5)).toHaveLength(1); // 重置后可续跑
+    db.close();
+  });
+
   it('knownHashes 批量返回已在队的 hash', () => {
     const db = freshDb();
     const f = new FrontierStore(db);
