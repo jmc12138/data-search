@@ -52,15 +52,16 @@ export class LabelRepository {
   ): ClassificationPage[] {
     const where = selection.redo ? '1=1' : 'l.url_hash IS NULL';
     const order = selection.random ? 'RANDOM()' : 'p.fetched_at DESC';
-    const limit = selection.limit > 0 ? ` LIMIT ${selection.limit}` : '';
+    // LIMIT 走绑定参数；SQLite 的 LIMIT -1 表示不限。
+    const lim = selection.limit > 0 ? selection.limit : -1;
     return this.db.prepare(
       `SELECT p.url_hash, p.url, p.domain, p.title, p.text
        FROM pages p
        LEFT JOIN page_labels l
-         ON l.url_hash = p.url_hash AND l.provider = ?
+         ON l.url_hash = p.url_hash AND l.provider = @provider
        WHERE ${where}
-       ORDER BY ${order}${limit}`,
-    ).all(provider) as ClassificationPage[];
+       ORDER BY ${order} LIMIT @lim`,
+    ).all({ provider, lim }) as ClassificationPage[];
   }
 
   linksFor(urlHash: string): LinkInfo {

@@ -304,7 +304,9 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
           try {
             await processRow(row, store, frontier, labels, classifier, scorer, robots, dirs, metrics);
           } catch (e) {
-            frontier.mark(row.url_hash, 'done');
+            // 处理中抛异常的页标 skipped（而非 done），统计与排查时能与正常完成区分。
+            frontier.mark(row.url_hash, 'skipped');
+            metrics.skipped++;
             console.error(pc.red(`  ✗ ${row.url}: ${(e as Error).message}`));
           }
         }),

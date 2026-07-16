@@ -59,7 +59,7 @@ async function classifyOne(row: ClassificationPage, lm: LabelModel, links?: Link
     [...fewShot(), { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', row.text ?? '', links) }],
     lm.maxTokens,
   );
-  addUsage('pro', usage);
+  addUsage(lm.provider === 'glm-5.2' ? 'glm' : 'pro', usage);
   if (!raw.trim()) return null;
   const parsed = parseModelLabelOutput(
     normalizeModelLabelOutput(parseJsonLoose(stripFences(raw))),
@@ -210,7 +210,7 @@ async function main(): Promise<void> {
   await Promise.all(providers.map((provider) => runProvider(db, provider, args)));
   const cost = estimatedCostUsd();
   const tok = tokenSnapshot();
-  console.log(pc.dim(`tokens pro in/out=${tok.proIn}/${tok.proOut} | 估算成本 $${cost.pro.toFixed(4)}`));
+  console.log(pc.dim(`tokens pro in/out=${tok.proIn}/${tok.proOut} | glm in/out=${tok.glmIn}/${tok.glmOut}(订阅) | 估算成本 $${cost.pro.toFixed(4)}`));
   if (!args.dryRun) {
     const n = rollupDomainLabels(db, providers);
     console.log(pc.cyan(`[classify] rollup：${n} 个 provider/domain 写入 domain_labels`));

@@ -49,21 +49,33 @@ export function entityIdOf(canonical: string, kind: EntityKind): string {
   return `${kind}:${normalizeEntityName(canonical)}`;
 }
 
-/** 归一化编辑距离相似度 [0,1]，用于近似归并（保守阈值，避免注册表噪声）。 */
+/** 归一化编辑距离相似度 [0,1]，用于近似归并（保守阈值，避免注册表噪声）。滚动两行 DP，O(min 长度) 内存。 */
 export function similarityRatio(a: string, b: string): number {
   if (a === b) return 1;
   if (!a.length || !b.length) return 0;
   const m = a.length;
   const n = b.length;
-  const dp = Array.from({ length: m + 1 }, (_, i) => [i, ...Array<number>(n).fill(0)]);
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  let curr = new Array<number>(n + 1);
   for (let i = 1; i <= m; i++) {
+    curr[0] = i;
     for (let j = 1; j <= n; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
     }
+    [prev, curr] = [curr, prev];
   }
-  return 1 - dp[m][n] / Math.max(m, n);
+  return 1 - prev[n] / Math.max(m, n);
+}
+
+/**
+ * 长度预筛：编辑距离下界是长度差，相似度上界 1-|m-n|/max。
+ * 上界都不达阈值时直接跳过 DP，与全量计算结果完全一致。
+ */
+export function canReachThreshold(lenA: number, lenB: number, threshold: number): boolean {
+  const max = Math.max(lenA, lenB);
+  if (!max) return false;
+  return 1 - Math.abs(lenA - lenB) / max >= threshold;
 }
 
 const MERGE_THRESHOLD = 0.9;
@@ -186,10 +198,12 @@ export class EntityRegistry {
       return { entityId: cid, created: false };
     }
 
-    // 3) 与同类已有 canonical 高相似 → 并入。
+    // 3) 与同类已有 canonical 高相似 → 并入（长度预筛后才算编辑距离，避免全表 DP）。
     const kin = this.entityByKind.all(input.kind) as Array<{ entity_id: string; canonical: string }>;
     for (const e of kin) {
-      if (similarityRatio(canonNorm, normalizeEntityName(e.canonical)) >= MERGE_THRESHOLD) {
+      const eNorm = normalizeEntityName(e.canonical);
+      if (!canReachThreshold(canonNorm.length, eNorm.length, MERGE_THRESHOLD)) continue;
+      if (similarityRatio(canonNorm, eNorm) >= MERGE_THRESHOLD) {
         this.aliasPut.run({ alias_norm: aliasNorm, entity_id: e.entity_id });
         this.aliasPut.run({ alias_norm: canonNorm, entity_id: e.entity_id });
         return { entityId: e.entity_id, created: false };

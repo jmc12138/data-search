@@ -83,7 +83,14 @@ export async function renderPage(
     }
 
     const finalUrl = pg.url();
-    const ct = resp?.headers()['content-type'] ?? '';
+    const ct = (resp?.headers()['content-type'] ?? '').toLowerCase();
+    // 渲染路径只该处理 HTML/XML/text：PDF、二进制等交回静态抓取的类型分流，不当 HTML 抽正文。
+    if (ct && !(ct.includes('html') || ct.includes('xml') || ct.includes('text'))) {
+      return {
+        page: { ...base, httpStatus: resp?.status(), contentType: ct, skipReason: `render content-type ${ct}` },
+        screenshot: null,
+      };
+    }
     const html = await pg.content();
     const ext = extract(html, finalUrl);
 

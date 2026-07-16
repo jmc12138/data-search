@@ -63,6 +63,8 @@ describe('UsageTracker', () => {
       flashOut: 0,
       proIn: 0,
       proOut: 0,
+      glmIn: 0,
+      glmOut: 0,
       cacheHits: 0,
       calls: 0,
     });

@@ -68,7 +68,9 @@ export function loadDatasetSelection(
   const db = new Database(dbPath, { readonly: true }) as DB;
   try {
     db.function('normalize_entity_name', { deterministic: true }, normalizeEntityName);
-    const limitSql = limit > 0 ? `LIMIT ${limit}` : '';
+    // LIMIT 也走绑定参数；SQLite 的 LIMIT -1 表示不限。
+    const limitSql = 'LIMIT @lim';
+    const lim = limit > 0 ? limit : -1;
     const comparisonProvider = provider === 'deepseek-with-disagreement';
     const raw = provider === 'consensus'
       ? db.prepare(
@@ -86,7 +88,7 @@ export function loadDatasetSelection(
            AND COALESCE(g.role, '')=COALESCE(d.role, '')
            AND ${LIVE_PAGE}
          ORDER BY p.url_hash ${limitSql}`,
-      ).all({ min_body: MIN_BODY_CHARS }) as RawRow[]
+      ).all({ min_body: MIN_BODY_CHARS, lim }) as RawRow[]
       : comparisonProvider
         ? db.prepare(
           `SELECT p.url_hash, p.domain, p.title, p.text,
@@ -107,14 +109,14 @@ export function loadDatasetSelection(
            LEFT JOIN page_labels g ON g.url_hash=p.url_hash AND g.provider='glm-5.2'
            WHERE ${LIVE_PAGE}
            ORDER BY p.url_hash ${limitSql}`,
-        ).all({ min_body: MIN_BODY_CHARS }) as RawRow[]
+        ).all({ min_body: MIN_BODY_CHARS, lim }) as RawRow[]
       : db.prepare(
         `SELECT p.url_hash, p.domain, p.title, p.text, l.provider,
                 l.is_asset, l.asset_type, l.is_discovery, l.discovery_type, l.role, l.entity_name
          FROM page_labels l JOIN pages p ON p.url_hash = l.url_hash
          WHERE l.provider = @provider AND ${LIVE_PAGE}
          ORDER BY p.url_hash ${limitSql}`,
-      ).all({ provider, min_body: MIN_BODY_CHARS }) as RawRow[];
+      ).all({ provider, min_body: MIN_BODY_CHARS, lim }) as RawRow[];
     const disagreements: DisagreementRow[] = provider === 'consensus'
       ? (db.prepare(
         `SELECT p.url_hash, p.url, p.domain, p.title, p.text,
