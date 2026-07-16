@@ -57,7 +57,7 @@ export function parentValue(p: ParentSignal): number {
   }
   let v = roleScore(p.role);
   if (p.isDiscovery) v = Math.max(v, 0.85); // 发现跳板：外链价值高
-  if (p.isAsset) v = Math.max(v, v + 0.1); // 资产页也常带相关外链
+  if (p.isAsset) v += 0.1; // 资产页也常带相关外链（clamp01 收尾兜住上界）
   return clamp01(v);
 }
 

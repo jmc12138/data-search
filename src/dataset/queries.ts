@@ -4,6 +4,9 @@ import { MIN_BODY_CHARS } from '../runtime-constants.js';
 
 type DB = InstanceType<typeof Database>;
 
+/** 「活体正文页」谓词：状态 ok 且正文非空、长度达标。多处查询共用，避免各自维护走样。 */
+const LIVE_PAGE = `p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= ${MIN_BODY_CHARS}`;
+
 export interface RawRow {
   url_hash: string;
   domain: string | null;
@@ -81,7 +84,7 @@ export function loadDatasetSelection(
            AND g.is_discovery=d.is_discovery
            AND COALESCE(g.discovery_type, '')=COALESCE(d.discovery_type, '')
            AND COALESCE(g.role, '')=COALESCE(d.role, '')
-           AND p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= ${MIN_BODY_CHARS}
+           AND ${LIVE_PAGE}
          ORDER BY p.url_hash ${limitSql}`,
       ).all() as RawRow[]
       : comparisonProvider
@@ -102,14 +105,14 @@ export function loadDatasetSelection(
            FROM pages p
            JOIN page_labels d ON d.url_hash=p.url_hash AND d.provider='deepseek-pro'
            LEFT JOIN page_labels g ON g.url_hash=p.url_hash AND g.provider='glm-5.2'
-           WHERE p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= ${MIN_BODY_CHARS}
+           WHERE ${LIVE_PAGE}
            ORDER BY p.url_hash ${limitSql}`,
         ).all() as RawRow[]
       : db.prepare(
         `SELECT p.url_hash, p.domain, p.title, p.text, l.provider,
                 l.is_asset, l.asset_type, l.is_discovery, l.discovery_type, l.role, l.entity_name
          FROM page_labels l JOIN pages p ON p.url_hash = l.url_hash
-         WHERE l.provider = ? AND p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= ${MIN_BODY_CHARS}
+         WHERE l.provider = ? AND ${LIVE_PAGE}
          ORDER BY p.url_hash ${limitSql}`,
       ).all(provider) as RawRow[];
     const disagreements: DisagreementRow[] = provider === 'consensus'
@@ -124,7 +127,7 @@ export function loadDatasetSelection(
          FROM pages p
          JOIN page_labels g ON g.url_hash=p.url_hash AND g.provider='glm-5.2'
          JOIN page_labels d ON d.url_hash=p.url_hash AND d.provider='deepseek-pro'
-         WHERE p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= ${MIN_BODY_CHARS}
+         WHERE ${LIVE_PAGE}
          ORDER BY p.url_hash`,
       ).all() as PairedRawRow[]).flatMap((row) => {
         const glm = {

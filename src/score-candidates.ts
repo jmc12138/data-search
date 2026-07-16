@@ -1,9 +1,10 @@
 import Database from 'better-sqlite3';
 import pc from 'picocolors';
 import { settings } from './config.js';
-import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
+import { ArgError, parseNonNegInt, parseRequiredString, parseUnitFloat } from './args.js';
 import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
+import { runWatchLoop } from './worker-loop.js';
 import { normalizeUrl, urlHash, domainOf } from './normalize.js';
 import { scoreDiscoveredUrl } from './frontier/scorer.js';
 import { FrontierStore } from './frontier/frontier-store.js';
@@ -56,31 +57,35 @@ export function scoreBatch(
   threshold: number,
   limit: number,
 ): ScoreCandidatesResult {
-  const rows = candidates.pending(limit);
+  const rows = candidates.pending(limit) as CandidateRow[];
   let enqueued = 0;
   let rejected = 0;
-  for (const c of rows as CandidateRow[]) {
-    const norm = normalizeUrl(c.url);
-    const score = scorer.score(c.url);
-    if (score >= threshold && !alreadyFetched(db, norm)) {
-      frontier.enqueue([
-        {
-          url: c.url,
-          normalizedUrl: norm,
-          domain: domainOf(norm) || null,
-          priority: score,
-          depth: 0,
-          source: c.kind, // 'search' | 'related'
-          scores: { urlScore: score, kind: c.kind === 'search' ? 1 : 0 },
-        },
-      ]);
-      candidates.mark(c.url_hash, 'enqueued', score);
-      enqueued++;
-    } else {
-      candidates.mark(c.url_hash, 'rejected', score);
-      rejected++;
+  // 整批写入放进一个事务：多条 enqueue/mark 合并提交，减少 fsync、保证批内原子。
+  const commit = db.transaction((batch: CandidateRow[]) => {
+    for (const c of batch) {
+      const norm = normalizeUrl(c.url);
+      const score = scorer.score(c.url);
+      if (score >= threshold && !alreadyFetched(db, norm)) {
+        frontier.enqueue([
+          {
+            url: c.url,
+            normalizedUrl: norm,
+            domain: domainOf(norm) || null,
+            priority: score,
+            depth: 0,
+            source: c.kind, // 'search' | 'related'
+            scores: { urlScore: score, kind: c.kind === 'search' ? 1 : 0 },
+          },
+        ]);
+        candidates.mark(c.url_hash, 'enqueued', score);
+        enqueued++;
+      } else {
+        candidates.mark(c.url_hash, 'rejected', score);
+        rejected++;
+      }
     }
-  }
+  });
+  commit(rows);
   return { scored: rows.length, enqueued, rejected };
 }
 
@@ -108,15 +113,13 @@ export async function runScoreCandidates(
     return r;
   };
 
-  if (!args.watch) {
-    runOnce();
-  } else {
-    // 常驻消费：没有新候选时空转等待，供四线并行长跑。
-    for (;;) {
-      const r = runOnce();
-      if (!r.scored) await sleep(args.intervalMs);
-    }
-  }
+  // 常驻消费：没有新候选时空转等待，供四线并行长跑。
+  await runWatchLoop({
+    watch: args.watch,
+    intervalMs: args.intervalMs,
+    runOnce,
+    hasWork: (r) => r.scored > 0,
+  });
 
   const s = candidates.stats();
   console.log(pc.bold(`\n--- score-candidates 结果 ---`));
@@ -124,10 +127,6 @@ export async function runScoreCandidates(
   console.log(pc.dim(`候选队列 pending ${s.pending} / enqueued ${s.enqueued} / rejected ${s.rejected}`));
   db.close();
   return total;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 export function parseScoreCandidatesArgs(argv: string[]): ScoreCandidatesArgs {
@@ -142,13 +141,11 @@ export function parseScoreCandidatesArgs(argv: string[]): ScoreCandidatesArgs {
     const t = argv[i];
     if (t === '--db') a.db = parseRequiredString(argv[++i], '--db');
     else if (t === '--limit') a.limit = parseNonNegInt(argv[++i], '--limit');
-    else if (t === '--threshold') a.threshold = Number(argv[++i]);
+    else if (t === '--threshold') a.threshold = parseUnitFloat(argv[++i], '--threshold');
     else if (t === '--watch') a.watch = true;
     else if (t === '--interval') a.intervalMs = parseNonNegInt(argv[++i], '--interval');
   }
   if (a.limit < 1) throw new ArgError('--limit 必须大于 0');
-  if (!Number.isFinite(a.threshold) || a.threshold < 0 || a.threshold > 1)
-    throw new ArgError('--threshold 必须在 [0,1]');
   return a;
 }
 

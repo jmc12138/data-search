@@ -23,6 +23,15 @@ export function parseNonNegInt(raw: unknown, flag: string): number {
   return Number(raw.trim());
 }
 
+/** 把字符串解析为 [0,1] 区间的浮点数（如 --threshold）；非数字/越界一律抛 ArgError。 */
+export function parseUnitFloat(raw: unknown, flag: string): number {
+  const n = typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  if (typeof raw !== 'string' || !raw.trim() || !Number.isFinite(n) || n < 0 || n > 1) {
+    throw new ArgError(`${flag} 需要一个 [0,1] 的小数，收到: ${JSON.stringify(raw)}`);
+  }
+  return n;
+}
+
 /** 必填字符串参数（如 --db 的路径）；缺失/空白抛 ArgError。返回去首尾空白后的值。 */
 export function parseRequiredString(raw: unknown, flag: string): string {
   if (typeof raw !== 'string' || !raw.trim()) {
