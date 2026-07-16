@@ -43,6 +43,7 @@ npm run classify -- --model glm-5.2
 npm run classify -- --model deepseek-pro
 npm run classify -- --model both --redo
 npm run classify -- --model both --glm-concurrency 5 --deepseek-concurrency 500
+npm run classify -- --model qwen4b   # 本地训练好的分类服务，需先起 Triton（见下）
 ```
 
 GLM 5.2 和 DeepSeek Pro 的结果以 `(url_hash, provider)` 复合主键分别保存。`--redo` 只覆盖所选 provider。
@@ -64,6 +65,22 @@ GLM 5.2 和 DeepSeek Pro 的结果以 `(url_hash, provider)` 复合主键分别�
 | `entity_name` | 资产规范名 / null |
 
 `drop` 不存储，由 `!is_asset && !is_discovery` 派生。空页不调用 LLM，也不依据标题或域名猜测。
+
+#### 本地 qwen4b 分类服务（Triton 部署）
+
+`--model qwen4b` 调本地训练好的「encoder + 5 分类头」服务（不是 chat/生成式），不并入 `both` 共识。
+生产推荐用 NVIDIA Triton 承载（动态 batching，并发请求自动攒 batch 一次 GPU 前向）：
+
+```bash
+# 需 nvidia-container-toolkit；权重目录默认 /data/datasearch-models/qwen4b-lora-v1-merged
+docker compose -f training/triton/docker-compose.yml up -d --build
+curl http://127.0.0.1:8000/v2/health/ready
+npm run classify -- --model qwen4b
+```
+
+Node 客户端按 `QWEN_CLASSIFIER_URL` 自动识别协议：默认 Triton（KServe v2，`/v2/models/qwen4b_classifier/infer`）；
+开发/调试可用简易 `training/serve.py`（FastAPI 全局锁串行，建议 `--concurrency 1~2`）：
+`QWEN_CLASSIFIER_URL=http://127.0.0.1:8000/classify`。详见 `CLAUDE.md` 和 `training/triton/`。
 
 ### 4. 双模型比较
 

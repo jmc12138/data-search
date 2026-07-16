@@ -74,6 +74,39 @@ export class SemanticScorer {
   }
 }
 
+/** 嵌入 LRU 缓存上限（锚文本 "Home"/"About" 等高频重复，命中即省一次前向）。 */
+export const EMBED_CACHE_MAX = 4096;
+
+/**
+ * 给 embedder 套 LRU 缓存：命中的文本不再前向，未命中的去重后一次批量前向。
+ * 返回向量与输入一一对应（含重复文本）。
+ */
+export function withEmbedCache(embed: Embedder, max: number = EMBED_CACHE_MAX): Embedder {
+  const cache = new Map<string, number[]>();
+  const touch = (key: string, value: number[]): void => {
+    cache.delete(key);
+    cache.set(key, value);
+  };
+  return async (texts: string[]) => {
+    const missing: string[] = [];
+    const missingSet = new Set<string>();
+    for (const t of texts) {
+      const hit = cache.get(t);
+      if (hit) touch(t, hit);
+      else if (!missingSet.has(t)) {
+        missingSet.add(t);
+        missing.push(t);
+      }
+    }
+    if (missing.length) {
+      const vecs = await embed(missing);
+      missing.forEach((t, i) => cache.set(t, vecs[i] ?? []));
+      while (cache.size > max) cache.delete(cache.keys().next().value as string);
+    }
+    return texts.map((t) => cache.get(t) ?? []);
+  };
+}
+
 /**
  * 加载 bge-m3 feature-extraction pipeline（走 hf-mirror，国内直连 huggingface.co 不通）。
  * 与 dataset/chunking.ts 一致：加载失败返回 null，上层降级为词面相关度。
@@ -85,15 +118,15 @@ export async function makeBgeEmbedder(): Promise<Embedder | null> {
     mod.env.remoteHost = 'https://hf-mirror.com';
     const pipeline = mod.pipeline ?? mod.default?.pipeline;
     const extractor: any = await pipeline('feature-extraction', 'Xenova/bge-m3');
-    return async (texts: string[]) => {
-      const out: number[][] = [];
-      for (const t of texts) {
-        const res: any = await extractor(t, { pooling: 'mean', normalize: true });
-        const data: any = res?.data ?? res;
-        out.push(Array.from(data as ArrayLike<number>).map(Number));
-      }
-      return out;
+    // 数组输入一次前向（批量比逐条快数倍）；[n, dim] 张量按行还原。
+    const embed: Embedder = async (texts: string[]) => {
+      if (!texts.length) return [];
+      const res: any = await extractor(texts, { pooling: 'mean', normalize: true });
+      const data = Array.from((res?.data ?? res) as ArrayLike<number>).map(Number);
+      const dim = data.length / texts.length;
+      return texts.map((_, i) => data.slice(i * dim, (i + 1) * dim));
     };
+    return withEmbedCache(embed);
   } catch (e) {
     console.warn(
       pc.yellow(`[frontier] bge-m3 加载失败，语义相关度降级为词面匹配：${(e as Error)?.message ?? e}`),

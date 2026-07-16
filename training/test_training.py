@@ -18,7 +18,7 @@ from training.runtime import (
     precision_dtype,
 )
 from training.train import class_weights, save_best
-from training.predict import build_prediction_sample
+from training.predict import build_prediction_sample, predict_texts
 
 
 class TrainingPipelineTest(unittest.TestCase):
@@ -363,6 +363,50 @@ class TrainingPipelineTest(unittest.TestCase):
         self.assertEqual(metrics["asset_type"]["support"], 1)
         self.assertEqual(metrics["summary"]["exact_match"], 1.0)
 
+    def test_predict_texts_runs_one_forward_and_keeps_order(self):
+        class FakeTokenizer:
+            pad_token_id = 0
+
+            def encode(self, text, add_special_tokens=False, truncation=False, max_length=None):
+                ids = [ord(ch) % 100 + 1 for ch in text]
+                if add_special_tokens:
+                    ids = [1] + ids + [2]
+                if max_length is not None:
+                    ids = ids[:max_length]
+                return ids
+
+        class FakeLabelMap:
+            dimensions = ("is_asset", "is_discovery")
+
+            def decode(self, dim, index):
+                return index == 1
+
+        class FakeModel:
+            def __init__(self):
+                self.calls = 0
+
+            def __call__(self, input_ids, attention_mask, chunk_counts):
+                self.calls += 1
+                pages = int(chunk_counts.shape[0])
+                # 页 i 的 argmax = i % 2，验证输出顺序与输入一一对应。
+                logits = torch.tensor(
+                    [[1.0, 0.0] if page % 2 == 0 else [0.0, 1.0] for page in range(pages)]
+                )
+                return {"is_asset": logits, "is_discovery": logits}
+
+        cfg = SimpleNamespace(max_seq_len=64, max_chunks=2, chunk_selection="head")
+        model = FakeModel()
+        runtime = (cfg, FakeLabelMap(), FakeTokenizer(), model, torch.device("cpu"))
+
+        predictions = predict_texts(["页面一。", "", "page three."], runtime)
+
+        self.assertEqual(model.calls, 1)
+        self.assertEqual([p["is_asset"] for p in predictions], [False, True, False])
+        # confidence = 各维 argmax softmax 概率均值，(0,1] 区间。
+        for p in predictions:
+            self.assertGreater(p["confidence"], 0)
+            self.assertLessEqual(p["confidence"], 1)
+        self.assertEqual(predict_texts([], runtime), [])
 
 
 if __name__ == "__main__":

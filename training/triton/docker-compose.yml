@@ -1,0 +1,26 @@
+# Qwen4B 分类服务（Triton）：docker compose -f training/triton/docker-compose.yml up -d
+# 权重目录挂到 /data/datasearch-models（宿主机训练产物默认落点）。
+services:
+  qwen4b-triton:
+    build:
+      context: ../..
+      dockerfile: training/triton/Dockerfile
+    image: datasearch-qwen-triton
+    restart: unless-stopped
+    shm_size: 1g
+    ports:
+      # 只绑本机回环：Triton HTTP 推理端口（Node 侧 QWEN_CLASSIFIER_URL 指向它）。
+      - "127.0.0.1:8000:8000"
+      # Prometheus 指标（可选）。
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - /data/datasearch-models:/data/datasearch-models:ro
+    environment:
+      QWEN_RUN_DIR: /data/datasearch-models/qwen4b-lora-v1-merged
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

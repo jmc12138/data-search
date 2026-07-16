@@ -120,6 +120,19 @@ export class SqliteStore implements Store {
     return urlHash(normalizedUrl);
   }
 
+  /** 批量取页面状态：返回 hash → status（不存在的 hash 不出现在结果里）。 */
+  statusesOf(hashes: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    for (let i = 0; i < hashes.length; i += 500) {
+      const chunk = hashes.slice(i, i + 500);
+      const rows = this.db
+        .prepare(`SELECT url_hash, status FROM pages WHERE url_hash IN (${chunk.map(() => '?').join(',')})`)
+        .all(...chunk) as Array<{ url_hash: string; status: string }>;
+      for (const r of rows) out.set(r.url_hash, r.status);
+    }
+    return out;
+  }
+
   /** 按 url_hash 取页面状态（不存在返回 undefined）。 */
   statusOf(hash: string): string | undefined {
     const row = this.stmt('SELECT status FROM pages WHERE url_hash = ?')

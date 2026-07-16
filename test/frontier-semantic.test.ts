@@ -4,6 +4,7 @@ import {
   meanVector,
   similarityToScore,
   SemanticScorer,
+  withEmbedCache,
   type Embedder,
 } from '../src/frontier/semantic.js';
 
@@ -63,5 +64,34 @@ describe('SemanticScorer', () => {
   it('空文本 → 0', async () => {
     const scorer = await SemanticScorer.create(toy, ['sdr']);
     expect(await scorer.relevance('   ')).toBe(0);
+  });
+});
+
+describe('withEmbedCache', () => {
+  it('命中缓存不再前向；未命中去重后批量前向；输出与输入一一对应', async () => {
+    const forwarded: string[][] = [];
+    const inner: Embedder = async (texts) => {
+      forwarded.push([...texts]);
+      return texts.map((t) => [t.length, 0]);
+    };
+    const embed = withEmbedCache(inner);
+    expect(await embed(['aa', 'b', 'aa'])).toEqual([[2, 0], [1, 0], [2, 0]]);
+    expect(forwarded).toEqual([['aa', 'b']]); // 重复文本只前向一次
+    expect(await embed(['b', 'ccc'])).toEqual([[1, 0], [3, 0]]);
+    expect(forwarded).toEqual([['aa', 'b'], ['ccc']]); // 'b' 命中缓存
+  });
+
+  it('超过上限按 LRU 淘汰最旧', async () => {
+    const forwarded: string[] = [];
+    const inner: Embedder = async (texts) => {
+      forwarded.push(...texts);
+      return texts.map(() => [1]);
+    };
+    const embed = withEmbedCache(inner, 2);
+    await embed(['a', 'b']);
+    await embed(['a']); // 触碰 'a' → 'b' 成为最旧
+    await embed(['c']); // 淘汰 'b'
+    await embed(['b']);
+    expect(forwarded).toEqual(['a', 'b', 'c', 'b']);
   });
 });

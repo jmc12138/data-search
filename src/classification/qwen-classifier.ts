@@ -18,8 +18,10 @@ import {
  * 训练产物是「Qwen4B encoder + 5 个分类头」（training/model.py 的
  * HierarchicalPageClassifier），推理走 training/predict.py 的 `predict_text`：
  * 逐块编码 → mean-pool → 每个维度 `logits[dim].argmax` 解码。这不是生成式补全，
- * vLLM/chat 接口调不到分类头。因此由 training/serve.py 起一个 HTTP 服务承载该模型，
- * 这里只做 HTTP 客户端：POST {domain,title,text} → 拿五维标签。
+ * vLLM/chat 接口调不到分类头。服务端有两种承载方式，按 QWEN_CLASSIFIER_URL 自动识别：
+ * - Triton（推荐，URL 含 `/v2/models/`）：training/triton/ 的 Python backend，
+ *   动态 batching 把并发请求攒 batch 一次 GPU 前向；
+ * - 简易 serve.py（URL 指向 `/classify`）：POST {domain,title,text} → 五维标签。
  *
  * 发送的 text 用 composeText(title, body) 组装，与 build-dataset.ts 训练时的
  * `text` 字段（title + '\n' + body）保持一致。
@@ -43,6 +45,39 @@ const ServiceResponseSchema = z.object({
 });
 
 type ServiceResponse = z.infer<typeof ServiceResponseSchema>;
+
+/** Triton HTTP 推理响应（KServe v2 协议）：LABEL 输出是标签 JSON 字符串。 */
+const TritonResponseSchema = z.object({
+  outputs: z.array(z.object({
+    name: z.string(),
+    data: z.array(z.string()).min(1),
+  })).min(1),
+});
+
+/** URL 指向 Triton 的 KServe v2 推理端点（/v2/models/<name>/infer）则走 Triton 协议。 */
+export function isTritonEndpoint(url: string): boolean {
+  return url.includes('/v2/models/');
+}
+
+/** 组请求体：Triton 走 KServe v2（TEXT 张量），serve.py 走 {domain,title,text}。 */
+export function buildRequestBody(url: string, domain: string, title: string, text: string): string {
+  if (isTritonEndpoint(url)) {
+    return JSON.stringify({
+      inputs: [{ name: 'TEXT', shape: [1, 1], datatype: 'BYTES', data: [text] }],
+    });
+  }
+  return JSON.stringify({ domain, title, text });
+}
+
+/** 解析响应为五维标签对象：Triton 从 LABEL 张量里取 JSON 字符串再解析。 */
+export function parseServiceResponse(url: string, raw: unknown): ServiceResponse {
+  if (isTritonEndpoint(url)) {
+    const outputs = TritonResponseSchema.parse(raw).outputs;
+    const label = outputs.find((o) => o.name === 'LABEL') ?? outputs[0];
+    return ServiceResponseSchema.parse(JSON.parse(label.data[0]));
+  }
+  return ServiceResponseSchema.parse(raw);
+}
 
 function inEnum<T extends readonly string[]>(
   allowed: T,
@@ -72,11 +107,12 @@ export async function classifyPageViaQwen(input: QwenClassifyInput): Promise<Pag
   const url = settings.QWEN_CLASSIFIER_URL;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (settings.QWEN_API_KEY) headers.Authorization = `Bearer ${settings.QWEN_API_KEY}`;
-  const payload = JSON.stringify({
-    domain: input.domain ?? '',
-    title: input.title ?? '',
-    text: sanitizeUnicode(composeText(input.title, input.text ?? '')),
-  });
+  const payload = buildRequestBody(
+    url,
+    input.domain ?? '',
+    input.title ?? '',
+    sanitizeUnicode(composeText(input.title, input.text ?? '')),
+  );
   const raw = await pRetry(
     async () => {
       const response = await undiciFetch(url, {
@@ -98,5 +134,5 @@ export async function classifyPageViaQwen(input: QwenClassifyInput): Promise<Pag
     },
     LLM_RETRY_OPTS,
   );
-  return toPageLabel(ServiceResponseSchema.parse(raw));
+  return toPageLabel(parseServiceResponse(url, raw));
 }
