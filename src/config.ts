@@ -44,6 +44,7 @@ export const config = {
   QWEN_MODEL_PATH: '/data/datasearch-models/qwen4b-lora-v1-merged',
   QWEN_REQUEST_TIMEOUT_MS: 30_000, // 分类服务单请求超时
   FOCUS_ROW_TIMEOUT_MS: 120_000, // focus-crawl 单页全流程（抓取+分类+展开）硬超时，超时标 skipped 释放 worker
+  FOCUS_FETCH_TIMEOUT_MS: 20_000, // 抓取阶段独立硬超时（在域闸内计时，不含排队等待）；卡死的 DNS/TLS 快速失败
 
   LABEL_CONCURRENCY: {
     'glm-5.2': 5,
@@ -89,6 +90,7 @@ export const config = {
     'youtube.com', 'youtu.be', 'facebook.com', 'fb.com', 'twitter.com', 'x.com', 't.co',
     'reddit.com', 'instagram.com', 'linkedin.com', 'tiktok.com', 'pinterest.com', 'quora.com',
     'amazon.com', 'ebay.com', 'aliexpress.com',
+    'news.ycombinator.com', 'apps.apple.com', 'play.google.com', // 聚合器/应用商店：锚文本常为主题相关标题但页面本身无资产价值
   ],
 
   // ---- 聚焦爬虫 frontier 打分（见 docs/聚焦爬虫-外链扩展-方案.md §2）----
@@ -102,7 +104,7 @@ export const config = {
     INHERIT_DECAY: 0.7, // 父页未分类时，priority 继承衰减（shark-search）
     ENQUEUE_THRESHOLD: 0.25, // 低于此分不入队（防跑题）
     ENQUEUE_THRESHOLD_STEP: 0.07, // 每加一跳深度，入队阈值抬升一档（防深层低相关链涌入）
-    MIN_SEMANTIC_RELEVANCE: 0.55, // BGE 相关度门槛（0.5 为余弦 0 的中性基线）；低于此且非枢纽域不入队
+    MIN_SEMANTIC_RELEVANCE: 0.65, // BGE 相关度门槛（0.5 为余弦 0 的中性基线，0.55 时大量无关文本压线过）；低于此且非枢纽域不入队
     MIN_LEXICAL_RELEVANCE: 0.3, // 词面相关度门槛（至少命中 1 个主题词）；低于此且非枢纽域不入队
     MAX_DEPTH: 5, // 最大爬取深度
     PER_DOMAIN_CAP: 200, // 同域抓取软上限（用于饱和惩罚归一）
