@@ -12,13 +12,19 @@ const EnvSchema = z.object({
   ZHIPU_API_KEY: z.string().default(''),
   ZHIPU_BASE_URL: z.string().url(),
   // 本地训练好的 Qwen4B 分类服务（Qwen4B embedding + 分类器头）。默认本机直连。
-  // 默认指向 Triton（training/triton/，动态 batching）；也兼容简易 serve.py 的 /classify（按 URL 自动识别）。
-  QWEN_CLASSIFIER_URL: z.string().url().default('http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer'),
+  // 默认指向简易 serve.py 的 /classify；部署了 Triton（training/triton/，动态 batching）时
+  // 改成 http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer（按 URL 自动识别协议）。
+  QWEN_CLASSIFIER_URL: z.string().url().default('http://127.0.0.1:8000/classify'),
   QWEN_API_KEY: z.string().default(''), // 可选：Bearer 鉴权，本地服务通常留空
   SERPER_API_KEY: z.string().default(''),
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
   NO_PROXY: z.string().default('localhost,127.0.0.1,api.deepseek.com,open.bigmodel.cn'),
+  // 抓网页时是否通过 proxychains 重启 CLI（true/false）；容器内直连环境设 false 即可关闭。
+  CRAWL_USE_PROXYCHAINS: z
+    .string()
+    .default('true')
+    .transform((v) => !['0', 'false', 'no', 'off'].includes(v.trim().toLowerCase())),
 });
 const env = EnvSchema.parse(process.env);
 
@@ -37,6 +43,7 @@ export const config = {
   // 也是分类服务实际加载的权重目录。换模型版本改这里（并让服务加载对应权重）。
   QWEN_MODEL_PATH: '/data/datasearch-models/qwen4b-lora-v1-merged',
   QWEN_REQUEST_TIMEOUT_MS: 30_000, // 分类服务单请求超时
+  FOCUS_ROW_TIMEOUT_MS: 120_000, // focus-crawl 单页全流程（抓取+分类+展开）硬超时，超时标 skipped 释放 worker
 
   LABEL_CONCURRENCY: {
     'glm-5.2': 5,
@@ -59,8 +66,7 @@ export const config = {
   RENDER_NETWORKIDLE_MS: 8000, // 等网络静默上限（ms），独立于 goto 超时
   PAGE_TTL_HOURS: 168, // 去重 TTL：已抓页(ok)在此时间内跳过（断点续跑/去重用）
 
-  // ---- proxychains 抓取代理 ----
-  CRAWL_USE_PROXYCHAINS: true, // 抓网页时是否通过 proxychains 重启 CLI；LLM/Serper 不受此项强制影响
+  // ---- proxychains 抓取代理（开关在 EnvSchema 的 CRAWL_USE_PROXYCHAINS，可用 env 覆盖）----
   PROXYCHAINS_BIN: '/usr/bin/proxychains4',
   PROXYCHAINS_CONFIG_FILE: 'data/proxychains.conf',
   PROXYCHAINS_PROXY_TYPE: 'socks5',
@@ -95,8 +101,12 @@ export const config = {
     EPSILON_SATURATION: 0.15, // 同域饱和惩罚上限
     INHERIT_DECAY: 0.7, // 父页未分类时，priority 继承衰减（shark-search）
     ENQUEUE_THRESHOLD: 0.25, // 低于此分不入队（防跑题）
+    ENQUEUE_THRESHOLD_STEP: 0.07, // 每加一跳深度，入队阈值抬升一档（防深层低相关链涌入）
+    MIN_SEMANTIC_RELEVANCE: 0.55, // BGE 相关度门槛（0.5 为余弦 0 的中性基线）；低于此且非枢纽域不入队
+    MIN_LEXICAL_RELEVANCE: 0.3, // 词面相关度门槛（至少命中 1 个主题词）；低于此且非枢纽域不入队
     MAX_DEPTH: 5, // 最大爬取深度
     PER_DOMAIN_CAP: 200, // 同域抓取软上限（用于饱和惩罚归一）
+    PER_DOMAIN_QUEUE_CAP: 300, // 同域 frontier 总量（queued+done+…）硬上限，入队侧拦截防单域发散；0=不限
     PER_DOMAIN_CONCURRENCY: 2, // 同域同时在飞请求上限（礼貌抓取，防 429/封禁；0=不限）
     MAX_TUNNEL_HOPS: 2, // tunneling：低相关页允许的连续穿隧跳数
     // role → 父页价值基分（0~1）
