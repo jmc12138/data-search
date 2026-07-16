@@ -20,6 +20,13 @@ const EnvSchema = z.object({
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
   NO_PROXY: z.string().default('localhost,127.0.0.1,api.deepseek.com,open.bigmodel.cn'),
+  // transformers.js 模型缓存目录（bge-m3 等）；空=库默认（node_modules 内）。容器环境指向持久化卷免重下。
+  HF_CACHE_DIR: z.string().default(''),
+  // 设为 true 则只读本地缓存不联网拉模型（缓存预热后可完全离线）。
+  HF_LOCAL_ONLY: z
+    .string()
+    .default('false')
+    .transform((v) => !['', '0', 'false', 'no', 'off'].includes(v.trim().toLowerCase())),
   // 抓网页时是否通过 proxychains 重启 CLI（true/false）；容器内直连环境设 false 即可关闭。
   CRAWL_USE_PROXYCHAINS: z
     .string()
