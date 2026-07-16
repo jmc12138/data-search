@@ -83,7 +83,10 @@ export class EntityRegistry {
   private readonly entityFill: ReturnType<DB['prepare']>;
   private readonly pageEntityPut: ReturnType<DB['prepare']>;
   private readonly instancePut: ReturnType<DB['prepare']>;
+  private readonly instanceExists: ReturnType<DB['prepare']>;
   private readonly extractionPut: ReturnType<DB['prepare']>;
+  private readonly extractionExists: ReturnType<DB['prepare']>;
+  private readonly entityCountStmt: Database.Statement<[], unknown>;
 
   constructor(private readonly db: DB) {
     this.aliasGet = db.prepare('SELECT entity_id FROM entity_aliases WHERE alias_norm = ?');
@@ -126,6 +129,9 @@ export class EntityRegistry {
        VALUES (@url_hash, @summary, @primary_topic, @language, @assets_json, @discovery_json,
          @related_urls_json, @keywords_json, @extraction_confidence, @model, @extracted_at)`,
     );
+    this.instanceExists = db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?');
+    this.extractionExists = db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?');
+    this.entityCountStmt = db.prepare('SELECT COUNT(*) AS c FROM entities');
   }
 
   /** 冷启动预置已知实体（KiwiSDR/OpenWebRX…）。 */
@@ -276,7 +282,7 @@ export class EntityRegistry {
           } catch {
             host = null;
           }
-          const existed = this.db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?').get(instanceId);
+          const existed = this.instanceExists.get(instanceId);
           this.instancePut.run({
             instance_id: instanceId,
             entity_id: entityId,
@@ -300,7 +306,7 @@ export class EntityRegistry {
   }
 
   entityCount(): number {
-    return (this.db.prepare('SELECT COUNT(*) AS c FROM entities').get() as { c: number }).c;
+    return (this.entityCountStmt.get() as { c: number }).c;
   }
 
   getEntity(entityId: string): EntityRow | undefined {
@@ -308,6 +314,6 @@ export class EntityRegistry {
   }
 
   hasExtraction(pageHash: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?').get(pageHash);
+    return !!this.extractionExists.get(pageHash);
   }
 }

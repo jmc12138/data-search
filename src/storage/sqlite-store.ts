@@ -8,9 +8,12 @@ import { applySchema } from './schema.js';
 import type { Store } from './store.js';
 
 type DB = InstanceType<typeof Database>;
+type Statement = Database.Statement<unknown[], unknown>;
 
 export class SqliteStore implements Store {
   private db: DB;
+  /** 预编译语句缓存：同一 SQL 只 prepare 一次（惰性，避免在 init() 建表前编译）。 */
+  private readonly stmts = new Map<string, Statement>();
 
   constructor(dbPathOrDb: string | DB = settings.DB_PATH) {
     if (typeof dbPathOrDb === 'string') {
@@ -31,9 +34,17 @@ export class SqliteStore implements Store {
     applySchema(this.db);
   }
 
+  private stmt(sql: string): Statement {
+    let s = this.stmts.get(sql);
+    if (!s) {
+      s = this.db.prepare(sql);
+      this.stmts.set(sql, s);
+    }
+    return s;
+  }
+
   hasFreshPage(hash: string, ttlHours: number): boolean {
-    const row = this.db
-      .prepare('SELECT status, fetched_at FROM pages WHERE url_hash = ?')
+    const row = this.stmt('SELECT status, fetched_at FROM pages WHERE url_hash = ?')
       .get(hash) as { status: string; fetched_at: string } | undefined;
     if (!row || row.status !== 'ok') return false;
     const ageMs = Date.now() - new Date(row.fetched_at).getTime();
@@ -42,8 +53,7 @@ export class SqliteStore implements Store {
 
   upsertPage(p: Page, normalizedUrl: string, domain: string, rawHtmlPath?: string): void {
     const hash = urlHash(normalizedUrl);
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO pages (url_hash, url, normalized_url, domain, final_url, status, skip_reason,
                             http_status, content_type, raw_html_path, title, text, fetched_at, content_hash, fetch_count)
          VALUES (@url_hash, @url, @normalized_url, @domain, @final_url, @status, @skip_reason,
@@ -60,7 +70,7 @@ export class SqliteStore implements Store {
            title = excluded.title,
            content_hash = excluded.content_hash,
            fetched_at = excluded.fetched_at`,
-      )
+    )
       .run({
         url_hash: hash,
         url: p.url,
@@ -82,8 +92,7 @@ export class SqliteStore implements Store {
   /** 用渲染后的正文/标题回写已有页面（title/text/content_hash/status/fetched_at），不动 raw_html_path 与 domain。 */
   updateRenderedPage(normalizedUrl: string, p: Page): void {
     const hash = urlHash(normalizedUrl);
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE pages SET
            title = @title,
            text = @text,
@@ -93,7 +102,7 @@ export class SqliteStore implements Store {
            status = @status,
            fetched_at = @fetched_at
          WHERE url_hash = @url_hash`,
-      )
+    )
       .run({
         url_hash: hash,
         title: p.title ?? null,
@@ -113,23 +122,20 @@ export class SqliteStore implements Store {
 
   /** 按 url_hash 取页面状态（不存在返回 undefined）。 */
   statusOf(hash: string): string | undefined {
-    const row = this.db
-      .prepare('SELECT status FROM pages WHERE url_hash = ?')
+    const row = this.stmt('SELECT status FROM pages WHERE url_hash = ?')
       .get(hash) as { status: string } | undefined;
     return row?.status;
   }
 
   /** 取已存页面的分类所需字段（focus-crawl 复用已抓页，不重复抓）。 */
   getPage(hash: string): { url: string; domain: string | null; title: string | null; text: string | null } | undefined {
-    return this.db
-      .prepare('SELECT url, domain, title, text FROM pages WHERE url_hash = ?')
+    return this.stmt('SELECT url, domain, title, text FROM pages WHERE url_hash = ?')
       .get(hash) as { url: string; domain: string | null; title: string | null; text: string | null } | undefined;
   }
 
   /** 取某页的出链（focus-crawl 扩展 frontier 用）。 */
   outLinks(hash: string): Array<{ url: string; anchor: string }> {
-    return this.db
-      .prepare("SELECT to_url AS url, COALESCE(anchor,'') AS anchor FROM links WHERE from_url_hash = ?")
+    return this.stmt("SELECT to_url AS url, COALESCE(anchor,'') AS anchor FROM links WHERE from_url_hash = ?")
       .all(hash) as Array<{ url: string; anchor: string }>;
   }
 
@@ -137,8 +143,8 @@ export class SqliteStore implements Store {
     urlHash: string,
     links: Array<{ url: string; anchor: string; rel?: string; weight?: number }>,
   ): void {
-    const del = this.db.prepare('DELETE FROM links WHERE from_url_hash = ?');
-    const ins = this.db.prepare(
+    const del = this.stmt('DELETE FROM links WHERE from_url_hash = ?');
+    const ins = this.stmt(
       `INSERT OR IGNORE INTO links (from_url_hash, to_url, anchor, rel, weight) VALUES (?, ?, ?, ?, ?)`,
     );
     const tx = this.db.transaction((rows: typeof links) => {
@@ -151,15 +157,15 @@ export class SqliteStore implements Store {
   }
 
   pageStats(): { pages: number; ok: number; skipped: number; domains: number } {
-    const pages = (this.db.prepare('SELECT COUNT(*) c FROM pages').get() as { c: number }).c;
+    const pages = (this.stmt('SELECT COUNT(*) c FROM pages').get() as { c: number }).c;
     const ok = (
-      this.db.prepare("SELECT COUNT(*) c FROM pages WHERE status='ok'").get() as { c: number }
+      this.stmt("SELECT COUNT(*) c FROM pages WHERE status='ok'").get() as { c: number }
     ).c;
     const skipped = (
-      this.db.prepare("SELECT COUNT(*) c FROM pages WHERE status='skipped'").get() as { c: number }
+      this.stmt("SELECT COUNT(*) c FROM pages WHERE status='skipped'").get() as { c: number }
     ).c;
     const domains = (
-      this.db.prepare('SELECT COUNT(DISTINCT domain) c FROM pages WHERE domain IS NOT NULL').get() as {
+      this.stmt('SELECT COUNT(DISTINCT domain) c FROM pages WHERE domain IS NOT NULL').get() as {
         c: number;
       }
     ).c;

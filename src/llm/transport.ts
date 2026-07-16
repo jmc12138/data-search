@@ -4,6 +4,7 @@ import {
   fetch as undiciFetch,
   setGlobalDispatcher,
 } from 'undici';
+import pRetry, { AbortError } from 'p-retry';
 import { settings } from '../config.js';
 
 export interface ChatMsg {
@@ -71,7 +72,14 @@ export function sanitizeUnicode(input: string): string {
   return out;
 }
 
-class NonRetryableProviderError extends Error {}
+/** LLM 调用重试策略：与 fetcher/http.ts 同走 p-retry，指数退避 2s 起步、封顶 30s、带随机抖动。 */
+const LLM_RETRY_OPTS = {
+  retries: 6,
+  minTimeout: 2_000,
+  maxTimeout: 30_000,
+  factor: 2,
+  randomize: true,
+} as const;
 
 export async function anthropicMessages(
   providerName: string,
@@ -94,14 +102,8 @@ export async function anthropicMessages(
       content: sanitizeUnicode(message.content),
     })),
   });
-  let lastError: Error | undefined;
-  for (let attempt = 0; attempt <= 6; attempt++) {
-    if (attempt > 0) {
-      const wait = Math.min(30_000, 1000 * 2 ** attempt)
-        + Math.floor(Math.random() * 500);
-      await new Promise((resolve) => setTimeout(resolve, wait));
-    }
-    try {
+  return pRetry(
+    async () => {
       const response = await undiciFetch(url, {
         method: 'POST',
         headers,
@@ -111,21 +113,18 @@ export async function anthropicMessages(
       });
       if (response.status === 429 || response.status >= 500) {
         const text = await response.text().catch(() => '');
-        const error = new Error(
-          `${providerName} HTTP ${response.status}: ${text.slice(0, 200)}`,
-        );
+        const message = `${providerName} HTTP ${response.status}: ${text.slice(0, 200)}`;
         if (
           response.status === 429
           && (text.includes('"1310"') || text.includes('7 天使用上限'))
         ) {
-          throw new NonRetryableProviderError(error.message);
+          throw new AbortError(message);
         }
-        lastError = error;
-        continue;
+        throw new Error(message);
       }
       if (!response.ok) {
         const text = await response.text().catch(() => '');
-        throw new NonRetryableProviderError(
+        throw new AbortError(
           `${providerName} HTTP ${response.status}: ${text.slice(0, 300)}`,
         );
       }
@@ -151,12 +150,9 @@ export async function anthropicMessages(
           prompt_cache_hit_tokens: usage.cache_read_input_tokens,
         },
       };
-    } catch (error) {
-      if (error instanceof NonRetryableProviderError) throw error;
-      lastError = error instanceof Error ? error : new Error(String(error));
-    }
-  }
-  throw lastError ?? new Error(`${providerName} 调用失败`);
+    },
+    LLM_RETRY_OPTS,
+  );
 }
 
 export function completeDeepseek(

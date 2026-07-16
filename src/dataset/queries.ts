@@ -4,8 +4,8 @@ import { MIN_BODY_CHARS } from '../runtime-constants.js';
 
 type DB = InstanceType<typeof Database>;
 
-/** 「活体正文页」谓词：状态 ok 且正文非空、长度达标。多处查询共用，避免各自维护走样。 */
-const LIVE_PAGE = `p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= ${MIN_BODY_CHARS}`;
+/** 「活体正文页」谓词：状态 ok 且正文非空、长度达标。多处查询共用，避免各自维护走样。阈值走绑定参数。 */
+const LIVE_PAGE = "p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= @min_body";
 
 export interface RawRow {
   url_hash: string;
@@ -86,7 +86,7 @@ export function loadDatasetSelection(
            AND COALESCE(g.role, '')=COALESCE(d.role, '')
            AND ${LIVE_PAGE}
          ORDER BY p.url_hash ${limitSql}`,
-      ).all() as RawRow[]
+      ).all({ min_body: MIN_BODY_CHARS }) as RawRow[]
       : comparisonProvider
         ? db.prepare(
           `SELECT p.url_hash, p.domain, p.title, p.text,
@@ -107,14 +107,14 @@ export function loadDatasetSelection(
            LEFT JOIN page_labels g ON g.url_hash=p.url_hash AND g.provider='glm-5.2'
            WHERE ${LIVE_PAGE}
            ORDER BY p.url_hash ${limitSql}`,
-        ).all() as RawRow[]
+        ).all({ min_body: MIN_BODY_CHARS }) as RawRow[]
       : db.prepare(
         `SELECT p.url_hash, p.domain, p.title, p.text, l.provider,
                 l.is_asset, l.asset_type, l.is_discovery, l.discovery_type, l.role, l.entity_name
          FROM page_labels l JOIN pages p ON p.url_hash = l.url_hash
-         WHERE l.provider = ? AND ${LIVE_PAGE}
+         WHERE l.provider = @provider AND ${LIVE_PAGE}
          ORDER BY p.url_hash ${limitSql}`,
-      ).all(provider) as RawRow[];
+      ).all({ provider, min_body: MIN_BODY_CHARS }) as RawRow[];
     const disagreements: DisagreementRow[] = provider === 'consensus'
       ? (db.prepare(
         `SELECT p.url_hash, p.url, p.domain, p.title, p.text,
@@ -129,7 +129,7 @@ export function loadDatasetSelection(
          JOIN page_labels d ON d.url_hash=p.url_hash AND d.provider='deepseek-pro'
          WHERE ${LIVE_PAGE}
          ORDER BY p.url_hash`,
-      ).all() as PairedRawRow[]).flatMap((row) => {
+      ).all({ min_body: MIN_BODY_CHARS }) as PairedRawRow[]).flatMap((row) => {
         const glm = {
           is_asset: Boolean(row.g_is_asset),
           asset_type: row.g_asset_type,

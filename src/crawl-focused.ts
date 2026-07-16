@@ -122,6 +122,16 @@ export async function expandCandidates(
     : candidates.map(() => undefined);
 
   const out: ExpandCandidate[] = [];
+  // 同域出链很常见，域内已抓计数在一次展开内缓存，避免每条链都查库。
+  const doneCounts = new Map<string, number>();
+  const doneCountOf = (domain: string): number => {
+    let n = doneCounts.get(domain);
+    if (n === undefined) {
+      n = frontier.doneCountForDomain(domain);
+      doneCounts.set(domain, n);
+    }
+    return n;
+  };
   candidates.forEach((c, i) => {
     if (bfs) {
       // 均匀优先级；BFS 用 FIFO 出队，优先级值不参与排序。
@@ -131,7 +141,7 @@ export async function expandCandidates(
     const r = scoreCandidate(
       { url: c.url, anchor: anchorsByUrl.get(c.normalizedUrl) ?? '' },
       parent,
-      { depth, siteDoneCount: frontier.doneCountForDomain(c.domain), semantic: semantics[i] },
+      { depth, siteDoneCount: doneCountOf(c.domain), semantic: semantics[i] },
     );
     const priority = r.priority * tunnelDecay;
     if (priority < F.ENQUEUE_THRESHOLD) return;
