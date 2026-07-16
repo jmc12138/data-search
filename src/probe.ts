@@ -81,10 +81,21 @@ async function main(): Promise<void> {
     );
   }
 
-  // ①'' 本地 Qwen4B 分类服务（training/serve.py：encoder + 分类头，POST /classify）。
-  // 仅在显式配置 QWEN_CLASSIFIER_URL 时验证，避免默认无本地服务时误报失败。
-  if (!process.env.QWEN_CLASSIFIER_URL) {
-    console.log('⚪ QWEN_CLASSIFIER_URL 未显式配置，跳过本地 Qwen4B 分类服务验证（默认离线打标不依赖它）\n');
+  // ①'' 本地 Qwen4B 分类服务（serve.py /classify 或 Triton KServe v2）。
+  // 按实际配置的端点（settings，含默认值）做就绪探测：显式设了 env 但不可达要报失败；
+  // 未显式设置且服务没起，才跳过（默认离线打标不依赖它）。
+  const qwenReachable = await (async () => {
+    try {
+      const u = new URL(settings.QWEN_CLASSIFIER_URL);
+      const healthPath = u.pathname.includes('/v2/models/') ? '/v2/health/ready' : '/health';
+      const res = await fetch(`${u.origin}${healthPath}`, { signal: AbortSignal.timeout(3000) });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  })();
+  if (!process.env.QWEN_CLASSIFIER_URL && !qwenReachable) {
+    console.log(`⚪ 本地 Qwen4B 分类服务未启动（${settings.QWEN_CLASSIFIER_URL} 不可达）且未显式配置，跳过验证（默认离线打标不依赖它）\n`);
   } else {
     results.push(
       await check(`本地 Qwen4B 分类服务 (${MODEL_QWEN} @ ${settings.QWEN_CLASSIFIER_URL})`, async () => {
