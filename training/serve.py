@@ -29,17 +29,22 @@ except ImportError:
     from predict import predict_text
     from runtime import load_inference_run
 
+# 请求模型必须放模块作用域：顶部 `from __future__ import annotations` 使注解字符串化，
+# FastAPI 用 get_type_hints 按模块全局解析 endpoint 的参数注解；若定义在 build_app 局部，
+# "ClassifyRequest" 在模块全局找不到 → req 被降级为 query 参数 → POST body 进来 422。
+from pydantic import BaseModel
+
 DEFAULT_RUN_DIR = "/data/datasearch-models/qwen4b-lora-v1-merged"
+
+
+class ClassifyRequest(BaseModel):
+    text: str
+    domain: str | None = None
+    title: str | None = None
 
 
 def build_app(run_dir: str):
     from fastapi import FastAPI
-    from pydantic import BaseModel
-
-    class ClassifyRequest(BaseModel):
-        text: str
-        domain: str | None = None
-        title: str | None = None
 
     runtime = load_inference_run(run_dir)
     _, label_map, *_ = runtime
