@@ -5,7 +5,7 @@ import { MIN_BODY_CHARS } from '../runtime-constants.js';
 type DB = InstanceType<typeof Database>;
 
 /** 「活体正文页」谓词：状态 ok 且正文非空、长度达标。多处查询共用，避免各自维护走样。阈值走绑定参数。 */
-const LIVE_PAGE = "p.status='ok' AND p.text IS NOT NULL AND length(trim(p.text)) >= @min_body";
+const LIVE_PAGE = "p.status='ok' AND p.text_len >= @min_body";
 
 export interface RawRow {
   url_hash: string;
@@ -67,6 +67,8 @@ export function loadDatasetSelection(
 ): DatasetSelection {
   const db = new Database(dbPath, { readonly: true }) as DB;
   try {
+    db.pragma('busy_timeout = 5000'); // WAL checkpoint 瞬间可能撞锁
+
     db.function('normalize_entity_name', { deterministic: true }, normalizeEntityName);
     // LIMIT 也走绑定参数；SQLite 的 LIMIT -1 表示不限。
     const limitSql = 'LIMIT @lim';

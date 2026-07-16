@@ -22,13 +22,13 @@ export async function closeBrowser(): Promise<void> {
 
 export interface RenderResult {
   page: Page;
-  /** 全页 PNG 截图；渲染/截图失败时为 null。 */
+  /** 全页 JPEG 截图；渲染/截图失败时为 null。 */
   screenshot: Buffer | null;
 }
 
 /**
  * 用 Playwright(Chromium) 真实渲染 URL：等 JS 执行 → 取渲染后 HTML → 抽正文/外链 → 全页
- * PNG 截图。解决静态 fetch 抓不到 JS 渲染内容（如 kiwisdr.com/public 实例列表）的问题。
+ * JPEG 截图。解决静态 fetch 抓不到 JS 渲染内容（如 kiwisdr.com/public 实例列表）的问题。
  * 失败不抛，返回 skipped Page + null 截图。
  */
 export async function renderPage(
@@ -97,7 +97,8 @@ export async function renderPage(
     let screenshot: Buffer | null = null;
     if (opts.screenshot !== false) {
       try {
-        screenshot = await pg.screenshot({ fullPage: true, type: 'png' });
+        // JPEG q60：长页全屏截图体积/内存比 PNG 小一个量级，审计核对足够。
+        screenshot = await pg.screenshot({ fullPage: true, type: 'jpeg', quality: 60 });
       } catch {
         /* 截图失败不致命 */
       }

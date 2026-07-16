@@ -30,6 +30,7 @@ export interface FrontierRow {
   parent_hash: string | null;
   status: FrontierStatus;
   score_json: string | null;
+  enqueued_at: string | null;
 }
 
 export interface FrontierStats {
@@ -51,6 +52,8 @@ export class FrontierStore {
   private readonly markStmt: Statement;
   private readonly existsStmt: Statement;
   private readonly domainCountStmt: Statement;
+  private readonly dequeuePriority: Statement;
+  private readonly dequeueFifo: Statement;
 
   constructor(private readonly db: DB) {
     this.insert = db.prepare(
@@ -60,6 +63,21 @@ export class FrontierStore {
        ON CONFLICT(url_hash) DO UPDATE SET
          priority = MAX(priority, excluded.priority),
          updated_at = excluded.updated_at`,
+    );
+    // 单条原子 UPDATE…RETURNING：多进程同时 dequeue 也不会取到同一批行。
+    this.dequeuePriority = db.prepare(
+      `UPDATE crawl_frontier SET status = 'fetching', updated_at = @now
+       WHERE url_hash IN (
+         SELECT url_hash FROM crawl_frontier WHERE status = 'queued'
+         ORDER BY priority DESC, depth ASC LIMIT @n)
+       RETURNING *`,
+    );
+    this.dequeueFifo = db.prepare(
+      `UPDATE crawl_frontier SET status = 'fetching', updated_at = @now
+       WHERE url_hash IN (
+         SELECT url_hash FROM crawl_frontier WHERE status = 'queued'
+         ORDER BY enqueued_at ASC, depth ASC LIMIT @n)
+       RETURNING *`,
     );
     this.bump = db.prepare(
       `UPDATE crawl_frontier SET priority = MAX(priority, @priority), updated_at = @now
@@ -108,21 +126,12 @@ export class FrontierStore {
    */
   dequeue(n: number, order: 'priority' | 'fifo' = 'priority'): FrontierRow[] {
     const now = new Date().toISOString();
-    const orderBy =
-      order === 'fifo'
-        ? 'enqueued_at ASC, depth ASC'
-        : 'priority DESC, depth ASC';
-    const select = this.db.prepare(
-      `SELECT * FROM crawl_frontier WHERE status = 'queued' ORDER BY ${orderBy} LIMIT ?`,
-    );
-    const tx = this.db.transaction((limit: number) => {
-      const rows = select.all(limit) as FrontierRow[];
-      for (const row of rows) {
-        this.markStmt.run({ url_hash: row.url_hash, status: 'fetching', now });
-      }
-      return rows;
-    });
-    return tx(n);
+    const stmt = order === 'fifo' ? this.dequeueFifo : this.dequeuePriority;
+    const rows = stmt.all({ now, n }) as FrontierRow[];
+    // RETURNING 的行序不保证与子查询排序一致，按出队序重排。
+    return order === 'fifo'
+      ? rows.sort((a, b) => (a.enqueued_at ?? '').localeCompare(b.enqueued_at ?? '') || a.depth - b.depth)
+      : rows.sort((a, b) => b.priority - a.priority || a.depth - b.depth);
   }
 
   mark(urlHashValue: string, status: FrontierStatus): void {

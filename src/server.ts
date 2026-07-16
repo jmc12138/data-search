@@ -10,6 +10,10 @@ import { DASHBOARD_HTML } from './dashboard/page.js';
 
 type DB = InstanceType<typeof Database>;
 
+/** snapshot 短 TTL 缓存：轮询间隔内复用，避免每次请求都跑十几条全表统计。 */
+const SNAPSHOT_TTL_MS = 5000;
+const snapshotCache = new Map<string, { at: number; body: string }>();
+
 export interface ServerArgs {
   db: string;
   port: number;
@@ -27,9 +31,17 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
   if (req.method === 'GET' && url.pathname === '/api/snapshot') {
     try {
       const recent = Number(url.searchParams.get('recent')) || 20;
-      const snap = buildSnapshot(db, { recent });
+      const cacheKey = `${dbPath}\u0000${recent}`;
+      const cached = snapshotCache.get(cacheKey);
+      let body: string;
+      if (cached && Date.now() - cached.at < SNAPSHOT_TTL_MS) {
+        body = cached.body;
+      } else {
+        body = JSON.stringify({ ...buildSnapshot(db, { recent }), db: dbPath });
+        snapshotCache.set(cacheKey, { at: Date.now(), body });
+      }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ ...snap, db: dbPath }));
+      res.end(body);
     } catch (e) {
       res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: (e as Error).message }));

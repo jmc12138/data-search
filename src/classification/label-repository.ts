@@ -11,7 +11,8 @@ export interface ClassificationPage {
   url: string;
   domain: string | null;
   title: string | null;
-  text: string | null;
+  /** trim 后正文长度（列表阶段不拉大正文，用它判空页）。 */
+  text_len: number;
 }
 
 export interface PageSelection {
@@ -24,8 +25,10 @@ export class LabelRepository {
   private readonly upsert: Statement;
   private readonly countLinks: Statement;
   private readonly linkAnchors: Statement;
+  private readonly textStmt: Statement;
 
   constructor(private readonly db: DB) {
+    this.textStmt = db.prepare('SELECT text FROM pages WHERE url_hash = ?');
     this.upsert = db.prepare(
       `INSERT INTO page_labels (url_hash, provider, is_asset, asset_type, is_discovery, discovery_type,
                                 role, entity_name, confidence, evidence, model, labeled_at, raw_json)
@@ -54,14 +57,20 @@ export class LabelRepository {
     const order = selection.random ? 'RANDOM()' : 'p.fetched_at DESC';
     // LIMIT 走绑定参数；SQLite 的 LIMIT -1 表示不限。
     const lim = selection.limit > 0 ? selection.limit : -1;
+    // 不拉 text 大列：全量选页时内存只存元数据，正文由 worker 按页惰性加载（textOf）。
     return this.db.prepare(
-      `SELECT p.url_hash, p.url, p.domain, p.title, p.text
+      `SELECT p.url_hash, p.url, p.domain, p.title, p.text_len
        FROM pages p
        LEFT JOIN page_labels l
          ON l.url_hash = p.url_hash AND l.provider = @provider
        WHERE ${where}
        ORDER BY ${order} LIMIT @lim`,
     ).all({ provider, lim }) as ClassificationPage[];
+  }
+
+  /** 按页取正文（分类 worker 惰性加载，避免 selectPages 一次性把全库正文读进内存）。 */
+  textOf(urlHash: string): string | null {
+    return (this.textStmt.get(urlHash) as { text: string | null } | undefined)?.text ?? null;
   }
 
   linksFor(urlHash: string): LinkInfo {

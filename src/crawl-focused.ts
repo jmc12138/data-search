@@ -197,7 +197,8 @@ async function processRow(
     links = store.outLinks(hash);
   } else {
     const p = await fetchPage(row.url);
-    const { rawHtmlPath } = savePageArtifacts(p, nu, dirs.raw, dirs.text);
+    const { rawHtmlPath } = await savePageArtifacts(p, nu, dirs.raw, dirs.text);
+    p.rawHtml = undefined; // 落盘后尽早释放大 HTML 字符串
     const htmlRel = rawHtmlPath ? relative(process.cwd(), rawHtmlPath) : undefined;
     store.upsertPage(p, nu, domain, htmlRel);
     if (p.outboundLinks.length) store.insertLinks(hash, p.outboundLinks);
@@ -217,7 +218,7 @@ async function processRow(
     label = await classifier.classify({ domain, title, text }, { count: links.length, anchors: links.map((l) => l.anchor).filter(Boolean).slice(0, 12) });
     if (label) {
       labels.saveLabel(
-        { url_hash: hash, url: row.url, domain, title, text },
+        { url_hash: hash, url: row.url, domain, title, text_len: (text ?? '').trim().length },
         classifier.provider,
         classifier.model,
         label,

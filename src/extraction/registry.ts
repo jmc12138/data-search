@@ -104,12 +104,16 @@ export class EntityRegistry {
     this.aliasGet = db.prepare('SELECT entity_id FROM entity_aliases WHERE alias_norm = ?');
     this.aliasPut = db.prepare('INSERT OR IGNORE INTO entity_aliases (alias_norm, entity_id) VALUES (@alias_norm, @entity_id)');
     this.entityGet = db.prepare('SELECT * FROM entities WHERE entity_id = ?');
-    this.entityByKind = db.prepare('SELECT entity_id, canonical FROM entities WHERE kind = ?');
+    // 长度预筛下沉到 DB：只取长度窗口内的同 kind 实体（idx_entities_kind_len），避免每次全量取回+现算归一化。
+    this.entityByKind = db.prepare(
+      `SELECT entity_id, canonical, canonical_norm FROM entities
+       WHERE kind = @kind AND norm_len BETWEEN @lo AND @hi`,
+    );
     this.entityInsert = db.prepare(
       `INSERT OR IGNORE INTO entities
-        (entity_id, canonical, kind, layer, aliases, description, homepage, vendor_or_org,
+        (entity_id, canonical, kind, layer, canonical_norm, norm_len, aliases, description, homepage, vendor_or_org,
          favicon_hash, instance_count, mention_count, needs_review, first_seen_page, updated_at)
-       VALUES (@entity_id, @canonical, @kind, @layer, @aliases, @description, @homepage, @vendor_or_org,
+       VALUES (@entity_id, @canonical, @kind, @layer, @canonical_norm, @norm_len, @aliases, @description, @homepage, @vendor_or_org,
          @favicon_hash, @instance_count, @mention_count, @needs_review, @first_seen_page, @updated_at)`,
     );
     this.entityBumpMention = db.prepare(
@@ -144,6 +148,22 @@ export class EntityRegistry {
     this.instanceExists = db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?');
     this.extractionExists = db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?');
     this.entityCountStmt = db.prepare('SELECT COUNT(*) AS c FROM entities');
+    this.backfillNorm();
+  }
+
+  /** 旧库回填 canonical_norm / norm_len（幂等，只处理缺失行）。 */
+  private backfillNorm(): void {
+    const rows = this.db
+      .prepare('SELECT entity_id, canonical FROM entities WHERE canonical_norm IS NULL')
+      .all() as Array<{ entity_id: string; canonical: string }>;
+    if (!rows.length) return;
+    const upd = this.db.prepare('UPDATE entities SET canonical_norm = @n, norm_len = @l WHERE entity_id = @entity_id');
+    this.db.transaction(() => {
+      for (const r of rows) {
+        const n = normalizeEntityName(r.canonical);
+        upd.run({ entity_id: r.entity_id, n, l: n.length });
+      }
+    })();
   }
 
   /** 冷启动预置已知实体（KiwiSDR/OpenWebRX…）。 */
@@ -153,11 +173,14 @@ export class EntityRegistry {
       for (const s of items) {
         const id = entityIdOf(s.canonical, s.kind);
         const aliases = [s.canonical, ...(s.aliases ?? [])];
+        const norm = normalizeEntityName(s.canonical);
         this.entityInsert.run({
           entity_id: id,
           canonical: s.canonical,
           kind: s.kind,
           layer: s.layer ?? null,
+          canonical_norm: norm,
+          norm_len: norm.length,
           aliases: JSON.stringify([...new Set(aliases)]),
           description: s.description ?? null,
           homepage: s.homepage ?? null,
@@ -198,10 +221,16 @@ export class EntityRegistry {
       return { entityId: cid, created: false };
     }
 
-    // 3) 与同类已有 canonical 高相似 → 并入（长度预筛后才算编辑距离，避免全表 DP）。
-    const kin = this.entityByKind.all(input.kind) as Array<{ entity_id: string; canonical: string }>;
+    // 3) 与同类已有 canonical 高相似 → 并入。长度窗口由 canReachThreshold 反解，
+    //    索引内完成预筛，只对窗口内候选算编辑距离。
+    const len = canonNorm.length;
+    const kin = this.entityByKind.all({
+      kind: input.kind,
+      lo: Math.ceil(len * MERGE_THRESHOLD),
+      hi: len > 0 ? Math.floor(len / MERGE_THRESHOLD) : 0,
+    }) as Array<{ entity_id: string; canonical: string; canonical_norm: string | null }>;
     for (const e of kin) {
-      const eNorm = normalizeEntityName(e.canonical);
+      const eNorm = e.canonical_norm ?? normalizeEntityName(e.canonical);
       if (!canReachThreshold(canonNorm.length, eNorm.length, MERGE_THRESHOLD)) continue;
       if (similarityRatio(canonNorm, eNorm) >= MERGE_THRESHOLD) {
         this.aliasPut.run({ alias_norm: aliasNorm, entity_id: e.entity_id });
@@ -216,6 +245,8 @@ export class EntityRegistry {
       canonical: canonicalName,
       kind: input.kind,
       layer: input.layer ?? null,
+      canonical_norm: canonNorm,
+      norm_len: canonNorm.length,
       aliases: JSON.stringify([...new Set([input.surface, canonicalName])]),
       description: null,
       homepage: null,

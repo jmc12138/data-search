@@ -44,19 +44,15 @@ export {
 
 type DB = InstanceType<typeof Database>;
 
-function bodyLen(text: string | null): number {
-  return (text ?? '').replace(/\s+/g, ' ').trim().length;
-}
-
 interface Classified {
   label: PageLabel;
   rawJson: string;
 }
 
-async function classifyOne(row: ClassificationPage, lm: LabelModel, links?: LinkInfo): Promise<Classified | null> {
+async function classifyOne(row: ClassificationPage, text: string | null, lm: LabelModel, links?: LinkInfo): Promise<Classified | null> {
   const { text: raw, usage } = await lm.complete(
     CLASSIFICATION_SYSTEM_PROMPT,
-    [...fewShot(), { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', row.text ?? '', links) }],
+    [...fewShot(), { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', text ?? '', links) }],
     lm.maxTokens,
   );
   addUsage(lm.provider === 'glm-5.2' ? 'glm' : 'pro', usage);
@@ -158,8 +154,8 @@ async function runProvider(db: DB, provider: LabelProvider, args: ClassifyArgs):
     }
   };
 
-  const liveRows = rows.filter((r) => bodyLen(r.text) >= MIN_BODY_CHARS);
-  const emptyRows = rows.filter((r) => bodyLen(r.text) < MIN_BODY_CHARS);
+  const liveRows = rows.filter((r) => r.text_len >= MIN_BODY_CHARS);
+  const emptyRows = rows.filter((r) => r.text_len < MIN_BODY_CHARS);
   let done = 0, ok = 0, fail = 0, empties = 0;
   for (const row of emptyRows) {
     const label = emptyPageLabel();
@@ -170,8 +166,10 @@ async function runProvider(db: DB, provider: LabelProvider, args: ClassifyArgs):
 
   await runConcurrent(
     liveRows.map((row) => async () => {
+      // 惰性加载正文：内存峰值从 O(全部待分类页正文) 降为 O(并发数×单页)。
       const classified = await classifyOne(
         row,
+        repository.textOf(row.url_hash),
         lm,
         repository.linksFor(row.url_hash),
       ).catch((error) => {

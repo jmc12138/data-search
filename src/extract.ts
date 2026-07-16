@@ -51,12 +51,11 @@ export function selectKeepPages(db: DB, limit: number): KeepPage[] {
     .prepare(
       `SELECT p.url_hash AS url_hash, p.url AS url, p.domain AS domain, p.title AS title, p.text AS text
        FROM pages p
-       JOIN page_labels l ON l.url_hash = p.url_hash
+       JOIN v_keep_pages k ON k.url_hash = p.url_hash
+       LEFT JOIN page_extractions e ON e.url_hash = p.url_hash
        WHERE p.status = 'ok'
-         AND (l.is_asset = 1 OR l.is_discovery = 1)
-         AND p.text IS NOT NULL AND length(trim(p.text)) >= ?
-         AND p.url_hash NOT IN (SELECT url_hash FROM page_extractions)
-       GROUP BY p.url_hash
+         AND p.text_len >= ?
+         AND e.url_hash IS NULL
        LIMIT ?`,
     )
     .all(MIN_BODY_CHARS, limit) as KeepPage[];
