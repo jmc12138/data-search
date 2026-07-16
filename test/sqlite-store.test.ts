@@ -181,7 +181,7 @@ describe('schema 单一来源 (B1/B2/B3)', () => {
     applySchema(db);
     db.close();
     const names = tableNames(path);
-    for (const t of ['pages', 'links', 'page_labels', 'domain_labels', 'crawl_frontier', 'page_extractions', 'entities', 'entity_aliases', 'page_entities', 'asset_instances']) {
+    for (const t of ['pages', 'links', 'page_labels', 'domain_labels', 'crawl_frontier', 'page_extractions', 'entities', 'entity_aliases', 'page_entities', 'asset_instances', 'crawl_runs']) {
       expect(names, `缺少活表 ${t}`).toContain(t);
     }
     rmSync(dir, { recursive: true, force: true });

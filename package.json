@@ -12,6 +12,7 @@
     "dev": "tsx src/cli.ts",
     "crawl": "tsx src/cli.ts crawl-urls",
     "focus-crawl": "tsx src/crawl-focused.ts",
+    "report": "tsx src/report.ts",
     "extract": "tsx src/extract.ts",
     "classify": "tsx src/classify.ts",
     "compare-labels": "tsx src/compare-labels.ts",

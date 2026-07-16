@@ -27,6 +27,7 @@ import {
   type CrawlMetrics,
   type CrawlMode,
 } from './crawl/metrics.js';
+import { MetricsStore } from './crawl/metrics-store.js';
 import type { PageLabel } from './taxonomy.js';
 
 const F = settings.FRONTIER;
@@ -252,12 +253,14 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   mkdirSync(dirs.raw, { recursive: true });
   mkdirSync(dirs.text, { recursive: true });
 
+  const startedAt = new Date().toISOString();
   const db = new Database(args.db);
   db.pragma('busy_timeout = 5000');
   const store = new SqliteStore(db);
   store.init();
   const frontier = new FrontierStore(db);
   const labels = new LabelRepository(db);
+  const metricsStore = new MetricsStore(db);
   const classifier = args.classify ? llmClassifier(args.provider) : null;
   const scorer = args.semantic ? await makeSemanticScorer() : null;
   const robots = args.robots ? new RobotsGate() : null;
@@ -306,6 +309,17 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   console.log(pc.bold(`\n--- focus-crawl 结果 ---`));
   console.log(formatMetrics(metrics));
   console.log(pc.dim(`frontier done ${s.done} / queued ${s.queued}`));
+
+  const note = `分类 ${classifier ? classifier.model : '关闭'} | 语义 ${scorer?.ready() ? 'BGE-M3' : '词面'} | robots ${robots ? '开' : '关'}`;
+  const runId = metricsStore.saveRun(metrics, {
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    seeds: seedUrls.length,
+    maxPages: args.maxPages,
+    note,
+  });
+  console.log(pc.dim(`本轮指标已落库 crawl_runs（run_id ${runId}）；查看历史: npm run report -- --db ${args.db}`));
+
   store.close();
   return metrics;
 }

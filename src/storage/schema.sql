@@ -147,3 +147,27 @@ CREATE TABLE IF NOT EXISTS asset_instances (  -- 具体活体实例（隶属某�
   updated_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_asset_instances_entity ON asset_instances(entity_id);
+
+-- 每轮 focus-crawl 结束落一行运行指标，供跨轮对比/趋势/看板（见 src/crawl/metrics-store.ts、src/report.ts）。
+CREATE TABLE IF NOT EXISTS crawl_runs (
+  run_id            TEXT PRIMARY KEY,
+  mode              TEXT NOT NULL,       -- focused | bfs
+  started_at        TEXT NOT NULL,
+  finished_at       TEXT NOT NULL,
+  duration_ms       INTEGER NOT NULL DEFAULT 0,
+  seeds             INTEGER NOT NULL DEFAULT 0,
+  max_pages         INTEGER NOT NULL DEFAULT 0,
+  fetched           INTEGER NOT NULL DEFAULT 0,
+  ok                INTEGER NOT NULL DEFAULT 0,
+  keep              INTEGER NOT NULL DEFAULT 0,
+  asset             INTEGER NOT NULL DEFAULT 0,
+  discovery         INTEGER NOT NULL DEFAULT 0,
+  enqueued          INTEGER NOT NULL DEFAULT 0,
+  blocked           INTEGER NOT NULL DEFAULT 0,
+  skipped           INTEGER NOT NULL DEFAULT 0,
+  harvest_rate      REAL NOT NULL DEFAULT 0,
+  keep_by_source_json TEXT,             -- JSON: {seed:n, outlink:n, ...}
+  by_depth_json     TEXT,               -- JSON: {"0":{fetched,keep}, ...}
+  note              TEXT                 -- 运行配置摘要（分类器/语义/robots）
+);
+CREATE INDEX IF NOT EXISTS idx_crawl_runs_started ON crawl_runs(started_at DESC);
