@@ -65,6 +65,8 @@ describe('UsageTracker', () => {
       proOut: 0,
       glmIn: 0,
       glmOut: 0,
+      qwenIn: 0,
+      qwenOut: 0,
       cacheHits: 0,
       calls: 0,
     });

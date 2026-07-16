@@ -1,3 +1,6 @@
+/** usage 统计分桶：flash/pro 按量计价；glm(订阅)、qwen(本地推理) 不计成本。 */
+export type UsageBucket = 'flash' | 'pro' | 'glm' | 'qwen';
+
 export interface TokenStats {
   flashIn: number;
   flashOut: number;
@@ -6,6 +9,9 @@ export interface TokenStats {
   /** GLM（智谱订阅）token，单独分桶：走订阅不按量计费，不计入成本。 */
   glmIn: number;
   glmOut: number;
+  /** 本地 Qwen 推理 token，单独分桶：本机推理无按量成本，不计入成本。 */
+  qwenIn: number;
+  qwenOut: number;
   cacheHits: number;
   calls: number;
 }
@@ -17,6 +23,8 @@ const emptyStats = (): TokenStats => ({
   proOut: 0,
   glmIn: 0,
   glmOut: 0,
+  qwenIn: 0,
+  qwenOut: 0,
   cacheHits: 0,
   calls: 0,
 });
@@ -25,7 +33,7 @@ export class UsageTracker {
   private stats = emptyStats();
 
   add(
-    model: 'flash' | 'pro' | 'glm',
+    model: UsageBucket,
     usage: {
       prompt_tokens?: number;
       completion_tokens?: number;
@@ -42,6 +50,9 @@ export class UsageTracker {
     } else if (model === 'glm') {
       this.stats.glmIn += input;
       this.stats.glmOut += output;
+    } else if (model === 'qwen') {
+      this.stats.qwenIn += input;
+      this.stats.qwenOut += output;
     } else {
       this.stats.proIn += input;
       this.stats.proOut += output;

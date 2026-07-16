@@ -1,5 +1,6 @@
 import {
   labelModel,
+  usageBucketFor,
   parseJsonLoose,
   addUsage,
   type LabelProvider,
@@ -31,7 +32,8 @@ export interface Classifier {
 /**
  * 大模型兜底分类器：复用 classify 的 system prompt / few-shot / 解析，
  * 默认 provider 与离线打标一致（glm-5.2 / deepseek-pro）。
- * 训练好的 Qwen3-4B LoRA 上线后，只需实现同一 Classifier 接口替换即可。
+ * 训练好的 Qwen4B LoRA（合并权重，OpenAI 兼容端点）已作为 provider `qwen4b` 接入，
+ * 复用同一 Classifier 接口：`llmClassifier('qwen4b')` 即可切换。
  */
 export function llmClassifier(provider: LabelProvider): Classifier {
   const lm = labelModel(provider);
@@ -47,7 +49,7 @@ export function llmClassifier(provider: LabelProvider): Classifier {
         ],
         lm.maxTokens,
       );
-      addUsage(provider === 'glm-5.2' ? 'glm' : 'pro', usage);
+      addUsage(usageBucketFor(provider), usage);
       if (!text.trim()) return null;
       const parsed = parseModelLabelOutput(
         normalizeModelLabelOutput(parseJsonLoose(stripFences(text))),

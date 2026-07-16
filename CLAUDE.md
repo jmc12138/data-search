@@ -119,12 +119,34 @@ ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量�
 ```
 （Anthropic 端点 URL 是 `config.ZHIPU_ANTHROPIC_URL` 常量，不在 .env。）
 
-**选哪个模型打标签**：在 `src/config.ts` 改 `LABEL_PROVIDER`：
-- `'glm-5.2'`（默认）→ 智谱 GLM-5.2（Anthropic 端点）
-- `'deepseek-pro'` → DeepSeek v4-pro（OpenAI 端点）
+**选哪个模型打标签**（CLI `--model`，`page_labels.model` 列记录实际模型 id）：
+- `both`（默认）→ 云端双模型共识：`glm-5.2` + `deepseek-pro`（`qwen4b` **不并入** both，需显式选用）
+- `glm-5.2` → 智谱 GLM-5.2（Anthropic 端点）
+- `deepseek-pro` → DeepSeek v4-pro（Anthropic 端点）
+- `qwen4b` → 本地训练好的 Qwen4B 分类模型（OpenAI 兼容端点，见下）
 
-或 CLI 临时覆盖（不改 config）：`npm run classify -- --model glm-5.2` / `--model deepseek-pro`。
-`page_labels.model` 列会记录实际用的模型 id。
+  `npm run classify -- --model glm-5.2` / `--model deepseek-pro` / `--model qwen4b`。
+
+### 本地 Qwen4B 分类模型（自训练）
+
+训练好的 Qwen4B（LoRA 合并权重）作为 provider `qwen4b` 接入，走 **OpenAI 兼容** `/v1/chat/completions`
+（vLLM / TGI / llama.cpp server 承载）。本机推理无按量成本，token 单独记入 `qwen` 分桶。
+
+| 项 | 值 |
+|---|---|
+| model id / 权重路径 | `src/config.ts` 的 `QWEN_MODEL_PATH`，默认 `/data/datasearch-models/qwen4b-lora-v1-merged` |
+| 端点 | `.env` 的 `QWEN_BASE_URL`，默认 `http://127.0.0.1:8000/v1` |
+| 认证 | `.env` 的 `QWEN_API_KEY`（本地服务通常填 `EMPTY`） |
+| 并发 | `src/config.ts` 的 `LABEL_CONCURRENCY['qwen4b']`（默认 8） |
+| 最大输出 | `src/config.ts` 的 `QWEN_MAX_TOKENS`（默认 4096） |
+
+起本地服务示例（vLLM，默认 model id 即权重路径）：
+```bash
+vllm serve /data/datasearch-models/qwen4b-lora-v1-merged --port 8000
+npm run classify -- --model qwen4b
+```
+换模型版本只需改 `QWEN_MODEL_PATH`（并让推理服务加载对应权重）。`npm run probe` 在显式设了
+`QWEN_BASE_URL` 时会额外验证本地 Qwen 连通性。
 
 > 注：`src/llm.ts` 的 `labelModel()` 返回统一的 `LabelModel.complete(system, messages, maxTokens)`，屏蔽 OpenAI/Anthropic 线路差异——`classifyOne` 只调 `complete()`。GLM 走 Anthropic Messages（`max_tokens=8192` 必填、429/5xx 指数退避重试），DeepSeek pro 走 OpenAI（`max_tokens=384000`）。token 按 provider 分桶累计：DeepSeek 记 'pro'（按量估价），GLM 记 'glm'（订阅，成本恒为 0）。
 

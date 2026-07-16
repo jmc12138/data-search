@@ -171,3 +171,75 @@ export function completeDeepseek(
     maxTokens,
   );
 }
+
+/**
+ * OpenAI 兼容 Chat Completions 调用。用于本地推理服务（vLLM / TGI / llama.cpp
+ * server 等）承载的自训练模型（如 Qwen4B）。system 以 role=system 消息传入。
+ */
+export async function completeOpenAIChat(
+  providerName: string,
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  system: string,
+  messages: ChatMsg[],
+  maxTokens: number,
+): Promise<{ text: string; usage: ChatUsage }> {
+  initProxy();
+  const url = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const payload = JSON.stringify({
+    model,
+    max_tokens: maxTokens,
+    temperature: 0,
+    messages: [
+      { role: 'system', content: sanitizeUnicode(system) },
+      ...messages.map((message) => ({
+        role: message.role,
+        content: sanitizeUnicode(message.content),
+      })),
+    ],
+  });
+  return pRetry(
+    async () => {
+      const response = await undiciFetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+        },
+        body: payload,
+        dispatcher: labelDispatcher,
+        signal: AbortSignal.timeout(300_000),
+      });
+      if (response.status === 429 || response.status >= 500) {
+        const text = await response.text().catch(() => '');
+        throw new Error(`${providerName} HTTP ${response.status}: ${text.slice(0, 200)}`);
+      }
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw new AbortError(
+          `${providerName} HTTP ${response.status}: ${text.slice(0, 300)}`,
+        );
+      }
+      const result = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          prompt_cache_hit_tokens?: number;
+        };
+      };
+      const text = (result.choices?.[0]?.message?.content ?? '').trim();
+      const usage = result.usage ?? {};
+      return {
+        text,
+        usage: {
+          prompt_tokens: usage.prompt_tokens,
+          completion_tokens: usage.completion_tokens,
+          prompt_cache_hit_tokens: usage.prompt_cache_hit_tokens,
+        },
+      };
+    },
+    LLM_RETRY_OPTS,
+  );
+}

@@ -3,8 +3,9 @@ import pc from 'picocolors';
 import { settings } from './config.js';
 import {
   isLabelProvider,
-  LABEL_PROVIDER_NAMES,
+  CONSENSUS_PROVIDER_NAMES,
   labelModel,
+  usageBucketFor,
   parseJsonLoose,
   addUsage,
   tokenSnapshot,
@@ -55,7 +56,7 @@ async function classifyOne(row: ClassificationPage, text: string | null, lm: Lab
     [...fewShot(), { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', text ?? '', links) }],
     lm.maxTokens,
   );
-  addUsage(lm.provider === 'glm-5.2' ? 'glm' : 'pro', usage);
+  addUsage(usageBucketFor(lm.provider), usage);
   if (!raw.trim()) return null;
   const parsed = parseModelLabelOutput(
     normalizeModelLabelOutput(parseJsonLoose(stripFences(raw))),
@@ -83,7 +84,7 @@ export interface ClassifyArgs {
 function parseModel(value: string): 'both' | LabelProvider {
   if (value === 'both') return 'both';
   if (isLabelProvider(value)) return value;
-  throw new ArgError(`--model 必须是 both、glm-5.2 或 deepseek-pro，收到: ${value}`);
+  throw new ArgError(`--model 必须是 both、glm-5.2、deepseek-pro 或 qwen4b，收到: ${value}`);
 }
 
 export function parseClassifyArgs(argv: string[]): ClassifyArgs {
@@ -123,7 +124,7 @@ export function parseClassifyArgs(argv: string[]): ClassifyArgs {
 }
 
 function providersFor(model: ClassifyArgs['model']): LabelProvider[] {
-  return model === 'both' ? [...LABEL_PROVIDER_NAMES] : [model];
+  return model === 'both' ? [...CONSENSUS_PROVIDER_NAMES] : [model];
 }
 
 export function providerConcurrency(
@@ -132,6 +133,9 @@ export function providerConcurrency(
 ): number {
   if (provider === 'glm-5.2') {
     return args.glmConcurrency ?? args.concurrency ?? settings.LABEL_CONCURRENCY['glm-5.2'];
+  }
+  if (provider === 'qwen4b') {
+    return args.concurrency ?? settings.LABEL_CONCURRENCY['qwen4b'];
   }
   return args.deepseekConcurrency ?? args.concurrency ?? settings.LABEL_CONCURRENCY['deepseek-pro'];
 }
@@ -208,7 +212,7 @@ async function main(): Promise<void> {
   await Promise.all(providers.map((provider) => runProvider(db, provider, args)));
   const cost = estimatedCostUsd();
   const tok = tokenSnapshot();
-  console.log(pc.dim(`tokens pro in/out=${tok.proIn}/${tok.proOut} | glm in/out=${tok.glmIn}/${tok.glmOut}(订阅) | 估算成本 $${cost.pro.toFixed(4)}`));
+  console.log(pc.dim(`tokens pro in/out=${tok.proIn}/${tok.proOut} | glm in/out=${tok.glmIn}/${tok.glmOut}(订阅) | qwen in/out=${tok.qwenIn}/${tok.qwenOut}(本地) | 估算成本 $${cost.pro.toFixed(4)}`));
   if (!args.dryRun) {
     const n = rollupDomainLabels(db, providers);
     console.log(pc.cyan(`[classify] rollup：${n} 个 provider/domain 写入 domain_labels`));
