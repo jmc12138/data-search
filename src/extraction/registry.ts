@@ -212,9 +212,17 @@ export class EntityRegistry {
     return { entityId: cid, created: true };
   }
 
-  /** 保存一页的抽取结果并更新全局注册表。返回本页新增/涉及实体数与实例数。 */
-  saveExtraction(pageHash: string, ext: PageExtraction, model: string): { entities: number; instances: number } {
+  /**
+   * 保存一页的抽取结果并更新全局注册表。返回本页涉及实体/实例数，
+   * 以及**本页首次新建**的实体（供线2出口A 生成搜索关键词，已知实体不重复搜）。
+   */
+  saveExtraction(
+    pageHash: string,
+    ext: PageExtraction,
+    model: string,
+  ): { entities: number; instances: number; created: Array<{ entityId: string; canonical: string; kind: EntityKind }> } {
     const now = new Date().toISOString();
+    const created: Array<{ entityId: string; canonical: string; kind: EntityKind }> = [];
     return this.db.transaction(() => {
       this.extractionPut.run({
         url_hash: pageHash,
@@ -234,10 +242,12 @@ export class EntityRegistry {
       let instances = 0;
 
       for (const m of ext.mentioned_entities) {
-        const { entityId } = this.resolve(
+        const res = this.resolve(
           { surface: m.surface, canonical: m.canonical, kind: m.kind, layer: m.layer, confidence: m.confidence },
           pageHash,
         );
+        const entityId = res.entityId;
+        if (res.created) created.push({ entityId, canonical: m.canonical?.trim() || m.surface.trim(), kind: m.kind });
         const info = this.pageEntityPut.run({
           url_hash: pageHash,
           entity_id: entityId,
@@ -255,7 +265,9 @@ export class EntityRegistry {
       for (const a of ext.assets) {
         const canonical = a.canonical?.trim() || a.name.trim();
         // 资产（实例或软件）都归属到一个 software 实体（如 KiwiSDR）。
-        const { entityId } = this.resolve({ surface: a.name, canonical, kind: 'software', confidence: 1 }, pageHash);
+        const res = this.resolve({ surface: a.name, canonical, kind: 'software', confidence: 1 }, pageHash);
+        const entityId = res.entityId;
+        if (res.created) created.push({ entityId, canonical, kind: 'software' });
         if (a.asset_type === 'instance' && a.instance_url) {
           const instanceId = urlHash(a.instance_url);
           let host: string | null = null;
@@ -283,7 +295,7 @@ export class EntityRegistry {
         }
       }
 
-      return { entities, instances };
+      return { entities, instances, created };
     })();
   }
 

@@ -4,7 +4,7 @@ import { urlHash } from '../normalize.js';
 type DB = InstanceType<typeof Database>;
 type Statement = ReturnType<DB['prepare']>;
 
-export type FrontierSource = 'seed' | 'outlink' | 'directory' | 'survey';
+export type FrontierSource = 'seed' | 'outlink' | 'directory' | 'survey' | 'search' | 'related';
 export type FrontierStatus = 'queued' | 'fetching' | 'done' | 'skipped' | 'blocked';
 
 export interface FrontierEntry {
