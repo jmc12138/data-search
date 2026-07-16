@@ -6,6 +6,7 @@ import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
 import { reexecWithProxychainsIfNeeded } from './proxychains.js';
+import { runWatchLoop } from './worker-loop.js';
 import { MIN_BODY_CHARS } from './runtime-constants.js';
 import { flashExtractor, type Extractor } from './extraction/extractor.js';
 import { EntityRegistry } from './extraction/registry.js';
@@ -23,10 +24,6 @@ export interface ExtractArgs {
   feedback: boolean;
   watch: boolean;
   intervalMs: number;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 interface KeepPage {
@@ -118,15 +115,13 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
     return pages.length;
   };
 
-  if (!args.watch) {
-    await processBatch();
-  } else {
-    // 常驻消费：抓取流水线持续产 keep 页时，本进程自动捡起来抽，四线并行长跑。
-    for (;;) {
-      const n = await processBatch();
-      if (!n) await sleep(args.intervalMs);
-    }
-  }
+  // 常驻消费：抓取流水线持续产 keep 页时，本进程自动捡起来抽，四线并行长跑。
+  await runWatchLoop({
+    watch: args.watch,
+    intervalMs: args.intervalMs,
+    runOnce: processBatch,
+    hasWork: (n) => n > 0,
+  });
 
   const t = tokenSnapshot();
   const cost = estimatedCostUsd();

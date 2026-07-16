@@ -5,6 +5,7 @@ import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
 import { reexecWithProxychainsIfNeeded } from './proxychains.js';
+import { runWatchLoop } from './worker-loop.js';
 import { SerperSearch } from './retriever/serper-search.js';
 import type { Retriever } from './retriever/base.js';
 import { KeywordStore, type KeywordRow } from './discovery/keyword-store.js';
@@ -76,14 +77,12 @@ export async function runSearchExpand(
     return r;
   };
 
-  if (!args.watch) {
-    await runOnce();
-  } else {
-    for (;;) {
-      const r = await runOnce();
-      if (!r.keywords) await sleep(args.intervalMs);
-    }
-  }
+  await runWatchLoop({
+    watch: args.watch,
+    intervalMs: args.intervalMs,
+    runOnce,
+    hasWork: (r) => r.keywords > 0,
+  });
 
   const ks = keywords.stats();
   const cs = candidates.stats();
@@ -92,10 +91,6 @@ export async function runSearchExpand(
   console.log(pc.dim(`关键词队列 pending ${ks.pending} / done ${ks.done} | 候选 pending ${cs.pending}`));
   db.close();
   return total;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 export function parseSearchExpandArgs(argv: string[]): SearchExpandArgs {
