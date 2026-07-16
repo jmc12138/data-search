@@ -78,19 +78,19 @@ function pageTotals(db: DB): PageTotals {
   const keep = (
     db
       .prepare(
-        `SELECT COUNT(DISTINCT p.url_hash) c FROM pages p
-         JOIN page_labels l ON l.url_hash = p.url_hash
-         WHERE p.status = 'ok' AND (l.is_asset = 1 OR l.is_discovery = 1)`,
+        `SELECT COUNT(*) c FROM pages p
+         JOIN v_keep_pages k ON k.url_hash = p.url_hash
+         WHERE p.status = 'ok'`,
       )
       .get() as { c: number }
   ).c;
   const extractionBacklog = (
     db
       .prepare(
-        `SELECT COUNT(DISTINCT p.url_hash) c FROM pages p
-         JOIN page_labels l ON l.url_hash = p.url_hash
-         WHERE p.status = 'ok' AND (l.is_asset = 1 OR l.is_discovery = 1)
-           AND p.url_hash NOT IN (SELECT url_hash FROM page_extractions)`,
+        `SELECT COUNT(*) c FROM pages p
+         JOIN v_keep_pages k ON k.url_hash = p.url_hash
+         LEFT JOIN page_extractions e ON e.url_hash = p.url_hash
+         WHERE p.status = 'ok' AND e.url_hash IS NULL`,
       )
       .get() as { c: number }
   ).c;
@@ -122,17 +122,19 @@ function recentPages(db: DB, limit: number): RecentPage[] {
     .prepare(
       // 一个 url_hash 可能有多条 page_labels（每 provider 一行），用 MAX 聚合成确定值：
       // 任一 provider 判 asset/discovery 即记为 1，避免裸列取到不确定行。
+      // 先取最近 N 页再 JOIN，避免全表 GROUP BY。
       `SELECT p.url AS url, p.domain AS domain, p.status AS status,
               MAX(l.is_asset) AS isAsset, MAX(l.is_discovery) AS isDiscovery, MAX(l.role) AS role,
               MAX(f.source) AS source,
               MAX(CASE WHEN e.url_hash IS NULL THEN 0 ELSE 1 END) AS extracted,
               p.fetched_at AS fetchedAt
-       FROM pages p
+       FROM (SELECT url_hash, url, domain, status, fetched_at
+             FROM pages ORDER BY fetched_at DESC LIMIT ?) p
        LEFT JOIN page_labels l ON l.url_hash = p.url_hash
        LEFT JOIN crawl_frontier f ON f.url_hash = p.url_hash
        LEFT JOIN page_extractions e ON e.url_hash = p.url_hash
        GROUP BY p.url_hash
-       ORDER BY p.fetched_at DESC LIMIT ?`,
+       ORDER BY p.fetched_at DESC`,
     )
     .all(limit) as RecentPage[];
 }

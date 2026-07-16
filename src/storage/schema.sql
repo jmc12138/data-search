@@ -17,8 +17,22 @@ CREATE TABLE IF NOT EXISTS pages (
   text TEXT,
   fetched_at TEXT NOT NULL,
   content_hash TEXT,
-  fetch_count INTEGER DEFAULT 1
+  fetch_count INTEGER DEFAULT 1,
+  text_len INTEGER NOT NULL DEFAULT 0    -- trim 后正文长度（触发器维护），避免查询时 length(trim(text)) 全表扫
 );
+CREATE INDEX IF NOT EXISTS idx_pages_fetched_at ON pages(fetched_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pages_domain ON pages(domain) WHERE domain IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_pages_status_textlen ON pages(status, text_len);
+
+-- text_len 由触发器统一维护（写入方无需各自计算，口径唯一：length(trim(text))）。
+CREATE TRIGGER IF NOT EXISTS trg_pages_text_len_ins AFTER INSERT ON pages
+BEGIN
+  UPDATE pages SET text_len = length(trim(COALESCE(NEW.text, ''))) WHERE url_hash = NEW.url_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_pages_text_len_upd AFTER UPDATE OF text ON pages
+BEGIN
+  UPDATE pages SET text_len = length(trim(COALESCE(NEW.text, ''))) WHERE url_hash = NEW.url_hash;
+END;
 
 CREATE TABLE IF NOT EXISTS links (
   from_url_hash TEXT NOT NULL,
@@ -83,7 +97,8 @@ CREATE TABLE IF NOT EXISTS crawl_frontier (
   enqueued_at TEXT,
   updated_at  TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_frontier_dispatch ON crawl_frontier(status, priority DESC);
+CREATE INDEX IF NOT EXISTS idx_frontier_dispatch2 ON crawl_frontier(status, priority DESC, depth ASC);
+CREATE INDEX IF NOT EXISTS idx_frontier_fifo     ON crawl_frontier(status, enqueued_at ASC);
 CREATE INDEX IF NOT EXISTS idx_frontier_domain   ON crawl_frontier(domain, status);
 
 -- 有价值页(is_asset∨is_discovery)的 deepseek-v4-flash 结构化抽取。见 docs 方案 §9.1。
@@ -107,6 +122,8 @@ CREATE TABLE IF NOT EXISTS entities (
   canonical       TEXT NOT NULL,       -- 规范名（KiwiSDR）
   kind            TEXT NOT NULL,       -- software|implementation|protocol|hardware|org|service|product
   layer           TEXT,                -- 器|网|链|云
+  canonical_norm  TEXT,                -- normalizeEntityName(canonical)，归并查询用（避免每次现算）
+  norm_len        INTEGER,             -- length(canonical_norm)，编辑距离长度预筛用
   aliases         TEXT,                -- JSON 数组：已知别名/写法
   description     TEXT,
   homepage        TEXT,
@@ -119,6 +136,7 @@ CREATE TABLE IF NOT EXISTS entities (
   updated_at      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_entities_kind ON entities(kind);
+CREATE INDEX IF NOT EXISTS idx_entities_kind_len ON entities(kind, norm_len);
 
 CREATE TABLE IF NOT EXISTS entity_aliases (   -- surface → entity_id，实体归并用
   alias_norm TEXT PRIMARY KEY,               -- normalizeEntityName 后的键
@@ -198,3 +216,9 @@ CREATE TABLE IF NOT EXISTS crawl_runs (
   note              TEXT                 -- 运行配置摘要（分类器/语义/robots）
 );
 CREATE INDEX IF NOT EXISTS idx_crawl_runs_started ON crawl_runs(started_at DESC);
+
+-- 统一「keep 页」语义：任一 provider 判 asset/discovery 即 keep（extract/dashboard 共用）。
+CREATE VIEW IF NOT EXISTS v_keep_pages AS
+SELECT url_hash, MAX(is_asset) AS is_asset, MAX(is_discovery) AS is_discovery
+FROM page_labels GROUP BY url_hash
+HAVING MAX(is_asset) = 1 OR MAX(is_discovery) = 1;

@@ -32,19 +32,30 @@ async function defaultFetcher(robotsUrl: string): Promise<RobotsFetch> {
 /** 按域缓存的 robots 门禁。取不到 robots.txt 时 fail-open（允许），符合常规礼貌爬虫行为。 */
 export class RobotsGate {
   private cache = new Map<string, RobotChecker | null>();
+  /** 同域并发去重：进行中的 robots.txt 抓取共享同一个 Promise。 */
+  private inflight = new Map<string, Promise<RobotChecker | null>>();
 
   constructor(
     private readonly fetcher: Fetcher = defaultFetcher,
     private readonly ua: string = CRAWLER_UA,
   ) {}
 
-  private async load(origin: string): Promise<RobotChecker | null> {
-    if (this.cache.has(origin)) return this.cache.get(origin) ?? null;
+  private load(origin: string): Promise<RobotChecker | null> {
+    if (this.cache.has(origin)) return Promise.resolve(this.cache.get(origin) ?? null);
+    const pending = this.inflight.get(origin);
+    if (pending) return pending;
     const robotsUrl = `${origin}/robots.txt`;
-    const { body } = await this.fetcher(robotsUrl);
-    const parsed = body ? robotsParser(robotsUrl, body) : null;
-    this.cache.set(origin, parsed);
-    return parsed;
+    const p = this.fetcher(robotsUrl)
+      .then(({ body }) => {
+        const parsed = body ? robotsParser(robotsUrl, body) : null;
+        this.cache.set(origin, parsed);
+        return parsed;
+      })
+      .finally(() => {
+        this.inflight.delete(origin);
+      });
+    this.inflight.set(origin, p);
+    return p;
   }
 
   /** 该 URL 是否允许抓取。URL 非法 → 拒绝；无 robots → 允许。 */

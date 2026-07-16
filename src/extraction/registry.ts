@@ -49,21 +49,33 @@ export function entityIdOf(canonical: string, kind: EntityKind): string {
   return `${kind}:${normalizeEntityName(canonical)}`;
 }
 
-/** 归一化编辑距离相似度 [0,1]，用于近似归并（保守阈值，避免注册表噪声）。 */
+/** 归一化编辑距离相似度 [0,1]，用于近似归并（保守阈值，避免注册表噪声）。滚动两行 DP，O(min 长度) 内存。 */
 export function similarityRatio(a: string, b: string): number {
   if (a === b) return 1;
   if (!a.length || !b.length) return 0;
   const m = a.length;
   const n = b.length;
-  const dp = Array.from({ length: m + 1 }, (_, i) => [i, ...Array<number>(n).fill(0)]);
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  let curr = new Array<number>(n + 1);
   for (let i = 1; i <= m; i++) {
+    curr[0] = i;
     for (let j = 1; j <= n; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
     }
+    [prev, curr] = [curr, prev];
   }
-  return 1 - dp[m][n] / Math.max(m, n);
+  return 1 - prev[n] / Math.max(m, n);
+}
+
+/**
+ * 长度预筛：编辑距离下界是长度差，相似度上界 1-|m-n|/max。
+ * 上界都不达阈值时直接跳过 DP，与全量计算结果完全一致。
+ */
+export function canReachThreshold(lenA: number, lenB: number, threshold: number): boolean {
+  const max = Math.max(lenA, lenB);
+  if (!max) return false;
+  return 1 - Math.abs(lenA - lenB) / max >= threshold;
 }
 
 const MERGE_THRESHOLD = 0.9;
@@ -83,18 +95,25 @@ export class EntityRegistry {
   private readonly entityFill: ReturnType<DB['prepare']>;
   private readonly pageEntityPut: ReturnType<DB['prepare']>;
   private readonly instancePut: ReturnType<DB['prepare']>;
+  private readonly instanceExists: ReturnType<DB['prepare']>;
   private readonly extractionPut: ReturnType<DB['prepare']>;
+  private readonly extractionExists: ReturnType<DB['prepare']>;
+  private readonly entityCountStmt: Database.Statement<[], unknown>;
 
   constructor(private readonly db: DB) {
     this.aliasGet = db.prepare('SELECT entity_id FROM entity_aliases WHERE alias_norm = ?');
     this.aliasPut = db.prepare('INSERT OR IGNORE INTO entity_aliases (alias_norm, entity_id) VALUES (@alias_norm, @entity_id)');
     this.entityGet = db.prepare('SELECT * FROM entities WHERE entity_id = ?');
-    this.entityByKind = db.prepare('SELECT entity_id, canonical FROM entities WHERE kind = ?');
+    // 长度预筛下沉到 DB：只取长度窗口内的同 kind 实体（idx_entities_kind_len），避免每次全量取回+现算归一化。
+    this.entityByKind = db.prepare(
+      `SELECT entity_id, canonical, canonical_norm FROM entities
+       WHERE kind = @kind AND norm_len BETWEEN @lo AND @hi`,
+    );
     this.entityInsert = db.prepare(
       `INSERT OR IGNORE INTO entities
-        (entity_id, canonical, kind, layer, aliases, description, homepage, vendor_or_org,
+        (entity_id, canonical, kind, layer, canonical_norm, norm_len, aliases, description, homepage, vendor_or_org,
          favicon_hash, instance_count, mention_count, needs_review, first_seen_page, updated_at)
-       VALUES (@entity_id, @canonical, @kind, @layer, @aliases, @description, @homepage, @vendor_or_org,
+       VALUES (@entity_id, @canonical, @kind, @layer, @canonical_norm, @norm_len, @aliases, @description, @homepage, @vendor_or_org,
          @favicon_hash, @instance_count, @mention_count, @needs_review, @first_seen_page, @updated_at)`,
     );
     this.entityBumpMention = db.prepare(
@@ -126,6 +145,25 @@ export class EntityRegistry {
        VALUES (@url_hash, @summary, @primary_topic, @language, @assets_json, @discovery_json,
          @related_urls_json, @keywords_json, @extraction_confidence, @model, @extracted_at)`,
     );
+    this.instanceExists = db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?');
+    this.extractionExists = db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?');
+    this.entityCountStmt = db.prepare('SELECT COUNT(*) AS c FROM entities');
+    this.backfillNorm();
+  }
+
+  /** 旧库回填 canonical_norm / norm_len（幂等，只处理缺失行）。 */
+  private backfillNorm(): void {
+    const rows = this.db
+      .prepare('SELECT entity_id, canonical FROM entities WHERE canonical_norm IS NULL')
+      .all() as Array<{ entity_id: string; canonical: string }>;
+    if (!rows.length) return;
+    const upd = this.db.prepare('UPDATE entities SET canonical_norm = @n, norm_len = @l WHERE entity_id = @entity_id');
+    this.db.transaction(() => {
+      for (const r of rows) {
+        const n = normalizeEntityName(r.canonical);
+        upd.run({ entity_id: r.entity_id, n, l: n.length });
+      }
+    })();
   }
 
   /** 冷启动预置已知实体（KiwiSDR/OpenWebRX…）。 */
@@ -135,11 +173,14 @@ export class EntityRegistry {
       for (const s of items) {
         const id = entityIdOf(s.canonical, s.kind);
         const aliases = [s.canonical, ...(s.aliases ?? [])];
+        const norm = normalizeEntityName(s.canonical);
         this.entityInsert.run({
           entity_id: id,
           canonical: s.canonical,
           kind: s.kind,
           layer: s.layer ?? null,
+          canonical_norm: norm,
+          norm_len: norm.length,
           aliases: JSON.stringify([...new Set(aliases)]),
           description: s.description ?? null,
           homepage: s.homepage ?? null,
@@ -180,10 +221,18 @@ export class EntityRegistry {
       return { entityId: cid, created: false };
     }
 
-    // 3) 与同类已有 canonical 高相似 → 并入。
-    const kin = this.entityByKind.all(input.kind) as Array<{ entity_id: string; canonical: string }>;
+    // 3) 与同类已有 canonical 高相似 → 并入。长度窗口由 canReachThreshold 反解，
+    //    索引内完成预筛，只对窗口内候选算编辑距离。
+    const len = canonNorm.length;
+    const kin = this.entityByKind.all({
+      kind: input.kind,
+      lo: Math.ceil(len * MERGE_THRESHOLD),
+      hi: len > 0 ? Math.floor(len / MERGE_THRESHOLD) : 0,
+    }) as Array<{ entity_id: string; canonical: string; canonical_norm: string | null }>;
     for (const e of kin) {
-      if (similarityRatio(canonNorm, normalizeEntityName(e.canonical)) >= MERGE_THRESHOLD) {
+      const eNorm = e.canonical_norm ?? normalizeEntityName(e.canonical);
+      if (!canReachThreshold(canonNorm.length, eNorm.length, MERGE_THRESHOLD)) continue;
+      if (similarityRatio(canonNorm, eNorm) >= MERGE_THRESHOLD) {
         this.aliasPut.run({ alias_norm: aliasNorm, entity_id: e.entity_id });
         this.aliasPut.run({ alias_norm: canonNorm, entity_id: e.entity_id });
         return { entityId: e.entity_id, created: false };
@@ -196,6 +245,8 @@ export class EntityRegistry {
       canonical: canonicalName,
       kind: input.kind,
       layer: input.layer ?? null,
+      canonical_norm: canonNorm,
+      norm_len: canonNorm.length,
       aliases: JSON.stringify([...new Set([input.surface, canonicalName])]),
       description: null,
       homepage: null,
@@ -276,7 +327,7 @@ export class EntityRegistry {
           } catch {
             host = null;
           }
-          const existed = this.db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?').get(instanceId);
+          const existed = this.instanceExists.get(instanceId);
           this.instancePut.run({
             instance_id: instanceId,
             entity_id: entityId,
@@ -300,7 +351,7 @@ export class EntityRegistry {
   }
 
   entityCount(): number {
-    return (this.db.prepare('SELECT COUNT(*) AS c FROM entities').get() as { c: number }).c;
+    return (this.entityCountStmt.get() as { c: number }).c;
   }
 
   getEntity(entityId: string): EntityRow | undefined {
@@ -308,6 +359,6 @@ export class EntityRegistry {
   }
 
   hasExtraction(pageHash: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?').get(pageHash);
+    return !!this.extractionExists.get(pageHash);
   }
 }

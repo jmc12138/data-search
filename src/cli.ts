@@ -38,6 +38,7 @@ interface CrawlOpts {
 
 async function crawlSeeds(opts: CrawlOpts): Promise<void> {
   const fs = await import('node:fs');
+  const fsp = await import('node:fs/promises');
   const path = await import('node:path');
   const started = Date.now();
   audit.startRun(opts.input, opts.mode);
@@ -85,7 +86,8 @@ async function crawlSeeds(opts: CrawlOpts): Promise<void> {
             const p = await fetchPage(u);
             const nu = normalizeUrl(p.url);
             const domain = domainOf(p.url);
-            const { rawHtmlPath } = savePageArtifacts(p, nu, rawDir, textDir);
+            const { rawHtmlPath } = await savePageArtifacts(p, nu, rawDir, textDir);
+            p.rawHtml = undefined; // 落盘后尽早释放大 HTML 字符串
             const htmlRel = rawHtmlPath ? path.relative(process.cwd(), rawHtmlPath) : undefined;
             store.upsertPage(p, nu, domain, htmlRel);
             if (p.outboundLinks.length) store.insertLinks(store.hashOf(nu), p.outboundLinks);
@@ -111,7 +113,7 @@ async function crawlSeeds(opts: CrawlOpts): Promise<void> {
     let skippedRender = 0;
     const toRender = okUrls.filter((url) => {
       const hash = store.hashOf(normalizeUrl(url));
-      const done = fs.existsSync(path.join(shotDir, `${hash}.png`));
+      const done = fs.existsSync(path.join(shotDir, `${hash}.jpg`)) || fs.existsSync(path.join(shotDir, `${hash}.png`));
       if (done) skippedRender++;
       return !done;
     });
@@ -130,9 +132,9 @@ async function crawlSeeds(opts: CrawlOpts): Promise<void> {
                 const nu = normalizeUrl(url);
                 const hash = store.hashOf(nu);
                 if (r.page.status === 'ok' && r.page.text) store.updateRenderedPage(nu, r.page);
-                if (r.page.text) fs.writeFileSync(path.join(textDir, `${hash}.txt`), r.page.text, 'utf8');
+                if (r.page.text) await fsp.writeFile(path.join(textDir, `${hash}.txt`), r.page.text, 'utf8');
                 if (r.screenshot) {
-                  fs.writeFileSync(path.join(shotDir, `${hash}.png`), r.screenshot);
+                  await fsp.writeFile(path.join(shotDir, `${hash}.jpg`), r.screenshot);
                   shotCount++;
                 }
                 renderedCount++;

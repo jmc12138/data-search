@@ -40,14 +40,6 @@ export interface ScoreCandidatesResult {
   rejected: number;
 }
 
-/** 候选 URL 是否已抓过（在 pages 里）——已抓过的不再入队，避免重复抓。 */
-function alreadyFetched(db: DB, normalizedUrl: string): boolean {
-  const row = db
-    .prepare('SELECT 1 FROM pages WHERE url_hash = ? LIMIT 1')
-    .get(urlHash(normalizedUrl));
-  return row !== undefined;
-}
-
 /** 线4 单批：取待打分候选 → 打分 → 达标入 frontier(source=kind)，否则 rejected。 */
 export function scoreBatch(
   db: DB,
@@ -57,6 +49,10 @@ export function scoreBatch(
   threshold: number,
   limit: number,
 ): ScoreCandidatesResult {
+  // 候选 URL 是否已抓过（在 pages 里）——已抓过的不再入队，避免重复抓。
+  const fetchedStmt = db.prepare('SELECT 1 FROM pages WHERE url_hash = ? LIMIT 1');
+  const alreadyFetched = (normalizedUrl: string): boolean =>
+    fetchedStmt.get(urlHash(normalizedUrl)) !== undefined;
   const rows = candidates.pending(limit) as CandidateRow[];
   let enqueued = 0;
   let rejected = 0;
@@ -65,7 +61,7 @@ export function scoreBatch(
     for (const c of batch) {
       const norm = normalizeUrl(c.url);
       const score = scorer.score(c.url);
-      if (score >= threshold && !alreadyFetched(db, norm)) {
+      if (score >= threshold && !alreadyFetched(norm)) {
         frontier.enqueue([
           {
             url: c.url,

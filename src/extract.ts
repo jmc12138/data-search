@@ -51,12 +51,11 @@ export function selectKeepPages(db: DB, limit: number): KeepPage[] {
     .prepare(
       `SELECT p.url_hash AS url_hash, p.url AS url, p.domain AS domain, p.title AS title, p.text AS text
        FROM pages p
-       JOIN page_labels l ON l.url_hash = p.url_hash
+       JOIN v_keep_pages k ON k.url_hash = p.url_hash
+       LEFT JOIN page_extractions e ON e.url_hash = p.url_hash
        WHERE p.status = 'ok'
-         AND (l.is_asset = 1 OR l.is_discovery = 1)
-         AND p.text IS NOT NULL AND length(trim(p.text)) >= ?
-         AND p.url_hash NOT IN (SELECT url_hash FROM page_extractions)
-       GROUP BY p.url_hash
+         AND p.text_len >= ?
+         AND e.url_hash IS NULL
        LIMIT ?`,
     )
     .all(MIN_BODY_CHARS, limit) as KeepPage[];
@@ -77,10 +76,13 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
 
   let done = 0;
   let failed = 0;
+  // 抽取失败的页不落 page_extractions，会被 selectKeepPages 反复选中；
+  // 进程内记住失败 hash，watch 模式下不再热循环重复调 LLM。
+  const failedHashes = new Set<string>();
 
   // 单批：取一批未抽 keep 页 → flash 抽取 → 落库 + 回灌。返回本批处理页数。
   const processBatch = async (): Promise<number> => {
-    const pages = selectKeepPages(db, args.limit);
+    const pages = selectKeepPages(db, args.limit).filter((p) => !failedHashes.has(p.url_hash));
     if (!pages.length) return 0;
     await runConcurrent(
       pages.map((p) => async () => {
@@ -88,6 +90,7 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
           const ext = await extractor.extract(p);
           if (!ext) {
             failed++;
+            failedHashes.add(p.url_hash);
             return;
           }
           const r = registry.saveExtraction(p.url_hash, ext, extractor.model);
@@ -107,6 +110,7 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
           console.log(pc.dim(`  ✓ ${p.domain ?? p.url_hash}: +${r.entities} 实体 / +${r.instances} 实例`));
         } catch (e) {
           failed++;
+          failedHashes.add(p.url_hash);
           console.error(pc.red(`  ✗ ${p.domain ?? p.url_hash}: ${(e as Error).message}`));
         }
       }),

@@ -126,7 +126,7 @@ ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量�
 或 CLI 临时覆盖（不改 config）：`npm run classify -- --model glm-5.2` / `--model deepseek-pro`。
 `page_labels.model` 列会记录实际用的模型 id。
 
-> 注：`src/llm.ts` 的 `labelModel()` 返回统一的 `LabelModel.complete(system, messages, maxTokens)`，屏蔽 OpenAI/Anthropic 线路差异——`classifyOne` 只调 `complete()`。GLM 走 Anthropic Messages（`max_tokens=8192` 必填、429/5xx 指数退避重试），DeepSeek pro 走 OpenAI（`max_tokens=384000`）。token 计费仍按 'pro' 桶累计（成本估算为 DeepSeek 价，GLM 实际走订阅，仅供参考）。
+> 注：`src/llm.ts` 的 `labelModel()` 返回统一的 `LabelModel.complete(system, messages, maxTokens)`，屏蔽 OpenAI/Anthropic 线路差异——`classifyOne` 只调 `complete()`。GLM 走 Anthropic Messages（`max_tokens=8192` 必填、429/5xx 指数退避重试），DeepSeek pro 走 OpenAI（`max_tokens=384000`）。token 按 provider 分桶累计：DeepSeek 记 'pro'（按量估价），GLM 记 'glm'（订阅，成本恒为 0）。
 
 ## 验证命令
 

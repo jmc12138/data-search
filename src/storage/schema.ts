@@ -13,9 +13,36 @@ export function applySchema(db: InstanceType<typeof Database>): void {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
   db.pragma('busy_timeout = 5000');
+  db.pragma('cache_size = -65536');      // 64MB page cache（pages.text 大列，默认 ~2MB 太小）
+  db.pragma('mmap_size = 268435456');    // 256MB mmap，读大正文列减少系统调用
+  db.pragma('wal_autocheckpoint = 4000');
   migrateLegacyLabels(db);
+  migrateAddColumns(db);
   const schema = readFileSync(join(HERE, 'schema.sql'), 'utf8');
   db.exec(schema);
+  backfillDerivedColumns(db);
+}
+
+/** 已有库补新列（新库由 schema.sql 直接建全）。 */
+function migrateAddColumns(db: InstanceType<typeof Database>): void {
+  const addIfMissing = (table: string, column: string, ddl: string): void => {
+    const columns = tableColumns(db, table);
+    if (columns.size === 0 || columns.has(column)) return;
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+  };
+  addIfMissing('pages', 'text_len', 'text_len INTEGER NOT NULL DEFAULT 0');
+  addIfMissing('entities', 'canonical_norm', 'canonical_norm TEXT');
+  addIfMissing('entities', 'norm_len', 'norm_len INTEGER');
+  // 旧 dispatch 索引被 (status, priority DESC, depth ASC) 取代
+  db.exec('DROP INDEX IF EXISTS idx_frontier_dispatch');
+}
+
+/** 回填派生列（幂等：只更新尚未回填的行）。 */
+function backfillDerivedColumns(db: InstanceType<typeof Database>): void {
+  db.exec(
+    `UPDATE pages SET text_len = length(trim(text))
+     WHERE text_len = 0 AND text IS NOT NULL AND text <> ''`,
+  );
 }
 
 function tableColumns(db: InstanceType<typeof Database>, table: string): Set<string> {

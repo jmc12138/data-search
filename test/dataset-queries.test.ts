@@ -19,7 +19,8 @@ function fixtureDatabase(): string {
       domain TEXT,
       title TEXT,
       text TEXT,
-      status TEXT NOT NULL
+      status TEXT NOT NULL,
+      text_len INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE page_labels (
       url_hash TEXT NOT NULL,
@@ -34,11 +35,11 @@ function fixtureDatabase(): string {
   `);
   const body = 'x'.repeat(100);
   db.prepare(
-    'INSERT INTO pages VALUES (?, ?, ?, ?, ?, ?)',
-  ).run('agree', 'https://a.example/', 'a.example', 'A', body, 'ok');
+    'INSERT INTO pages VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run('agree', 'https://a.example/', 'a.example', 'A', body, 'ok', body.length);
   db.prepare(
-    'INSERT INTO pages VALUES (?, ?, ?, ?, ?, ?)',
-  ).run('differ', 'https://b.example/', 'b.example', 'B', body, 'ok');
+    'INSERT INTO pages VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run('differ', 'https://b.example/', 'b.example', 'B', body, 'ok', body.length);
   const insert = db.prepare(
     `INSERT INTO page_labels
      (url_hash, provider, is_asset, asset_type, is_discovery, discovery_type, role, entity_name)

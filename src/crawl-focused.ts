@@ -122,6 +122,16 @@ export async function expandCandidates(
     : candidates.map(() => undefined);
 
   const out: ExpandCandidate[] = [];
+  // 同域出链很常见，域内已抓计数在一次展开内缓存，避免每条链都查库。
+  const doneCounts = new Map<string, number>();
+  const doneCountOf = (domain: string): number => {
+    let n = doneCounts.get(domain);
+    if (n === undefined) {
+      n = frontier.doneCountForDomain(domain);
+      doneCounts.set(domain, n);
+    }
+    return n;
+  };
   candidates.forEach((c, i) => {
     if (bfs) {
       // 均匀优先级；BFS 用 FIFO 出队，优先级值不参与排序。
@@ -131,7 +141,7 @@ export async function expandCandidates(
     const r = scoreCandidate(
       { url: c.url, anchor: anchorsByUrl.get(c.normalizedUrl) ?? '' },
       parent,
-      { depth, siteDoneCount: frontier.doneCountForDomain(c.domain), semantic: semantics[i] },
+      { depth, siteDoneCount: doneCountOf(c.domain), semantic: semantics[i] },
     );
     const priority = r.priority * tunnelDecay;
     if (priority < F.ENQUEUE_THRESHOLD) return;
@@ -187,7 +197,8 @@ async function processRow(
     links = store.outLinks(hash);
   } else {
     const p = await fetchPage(row.url);
-    const { rawHtmlPath } = savePageArtifacts(p, nu, dirs.raw, dirs.text);
+    const { rawHtmlPath } = await savePageArtifacts(p, nu, dirs.raw, dirs.text);
+    p.rawHtml = undefined; // 落盘后尽早释放大 HTML 字符串
     const htmlRel = rawHtmlPath ? relative(process.cwd(), rawHtmlPath) : undefined;
     store.upsertPage(p, nu, domain, htmlRel);
     if (p.outboundLinks.length) store.insertLinks(hash, p.outboundLinks);
@@ -207,7 +218,7 @@ async function processRow(
     label = await classifier.classify({ domain, title, text }, { count: links.length, anchors: links.map((l) => l.anchor).filter(Boolean).slice(0, 12) });
     if (label) {
       labels.saveLabel(
-        { url_hash: hash, url: row.url, domain, title, text },
+        { url_hash: hash, url: row.url, domain, title, text_len: (text ?? '').trim().length },
         classifier.provider,
         classifier.model,
         label,
@@ -294,7 +305,9 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
           try {
             await processRow(row, store, frontier, labels, classifier, scorer, robots, dirs, metrics);
           } catch (e) {
-            frontier.mark(row.url_hash, 'done');
+            // 处理中抛异常的页标 skipped（而非 done），统计与排查时能与正常完成区分。
+            frontier.mark(row.url_hash, 'skipped');
+            metrics.skipped++;
             console.error(pc.red(`  ✗ ${row.url}: ${(e as Error).message}`));
           }
         }),

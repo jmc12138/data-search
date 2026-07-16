@@ -47,7 +47,7 @@ export function llmClassifier(provider: LabelProvider): Classifier {
         ],
         lm.maxTokens,
       );
-      addUsage('pro', usage);
+      addUsage(provider === 'glm-5.2' ? 'glm' : 'pro', usage);
       if (!text.trim()) return null;
       const parsed = parseModelLabelOutput(
         normalizeModelLabelOutput(parseJsonLoose(stripFences(text))),
