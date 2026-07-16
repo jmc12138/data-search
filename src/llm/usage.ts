@@ -1,6 +1,28 @@
 /** usage 统计分桶：flash/pro 按量计价；glm(订阅)、qwen(本地推理) 不计成本。 */
 export type UsageBucket = 'flash' | 'pro' | 'glm' | 'qwen';
 
+/** DeepSeek 按量单价（USD / 1M tokens）；估算与预算账本共用同一张价表。 */
+export const DS_PRICE_PER_MTOKEN: Record<'flash' | 'pro', { in: number; out: number }> = {
+  flash: { in: 0.14, out: 0.28 },
+  pro: { in: 0.43, out: 0.87 },
+};
+
+/** 单次计费调用的花费事件；只对 flash/pro（DeepSeek 按量）触发。 */
+export interface SpendEvent {
+  bucket: 'flash' | 'pro';
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+}
+
+type SpendSink = (e: SpendEvent) => void;
+let spendSink: SpendSink | null = null;
+
+/** 注册花费事件回调（如预算账本落库）；null 取消。 */
+export function setSpendSink(sink: SpendSink | null): void {
+  spendSink = sink;
+}
+
 export interface TokenStats {
   flashIn: number;
   flashOut: number;
@@ -44,6 +66,11 @@ export class UsageTracker {
     if (!usage) return;
     const input = usage.prompt_tokens ?? 0;
     const output = usage.completion_tokens ?? 0;
+    if (model === 'flash' || model === 'pro') {
+      const price = DS_PRICE_PER_MTOKEN[model];
+      const costUsd = (input / 1e6) * price.in + (output / 1e6) * price.out;
+      spendSink?.({ bucket: model, tokensIn: input, tokensOut: output, costUsd });
+    }
     if (model === 'flash') {
       this.stats.flashIn += input;
       this.stats.flashOut += output;
@@ -68,10 +95,10 @@ export class UsageTracker {
 
   /** GLM 走订阅不按量计费，固定为 0，只估 DeepSeek flash/pro。 */
   estimatedCostUsd(): { flash: number; pro: number; glm: number; total: number } {
-    const flash = (this.stats.flashIn / 1e6) * 0.14
-      + (this.stats.flashOut / 1e6) * 0.28;
-    const pro = (this.stats.proIn / 1e6) * 0.43
-      + (this.stats.proOut / 1e6) * 0.87;
+    const flash = (this.stats.flashIn / 1e6) * DS_PRICE_PER_MTOKEN.flash.in
+      + (this.stats.flashOut / 1e6) * DS_PRICE_PER_MTOKEN.flash.out;
+    const pro = (this.stats.proIn / 1e6) * DS_PRICE_PER_MTOKEN.pro.in
+      + (this.stats.proOut / 1e6) * DS_PRICE_PER_MTOKEN.pro.out;
     return { flash, pro, glm: 0, total: flash + pro };
   }
 

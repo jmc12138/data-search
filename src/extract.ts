@@ -2,7 +2,8 @@ import Database from 'better-sqlite3';
 import pc from 'picocolors';
 import { settings } from './config.js';
 import { runConcurrent, tokenSnapshot, estimatedCostUsd } from './llm.js';
-import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
+import { ArgError, parseNonNegInt, parsePositiveFloat, parseRequiredString } from './args.js';
+import { BudgetLedger } from './llm/budget.js';
 import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
 import { reexecWithProxychainsIfNeeded } from './proxychains.js';
@@ -24,6 +25,8 @@ export interface ExtractArgs {
   feedback: boolean;
   watch: boolean;
   intervalMs: number;
+  /** DeepSeek 预算上限（USD，同 db 跨轮次累计）；0=不限。 */
+  budgetUsd: number;
 }
 
 interface KeepPage {
@@ -64,6 +67,8 @@ export function selectKeepPages(db: DB, limit: number): KeepPage[] {
 export async function runExtract(args: ExtractArgs, extractor: Extractor = flashExtractor()): Promise<{ done: number; failed: number }> {
   const db = new Database(args.db);
   applySchema(db);
+  const ledger = args.budgetUsd > 0 ? new BudgetLedger(db, args.budgetUsd) : null;
+  ledger?.install();
   const registry = new EntityRegistry(db);
   registry.seed(loadEntitySeeds());
   const candidates = new CandidateStore(db);
@@ -72,7 +77,7 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
   let fedKeywords = 0;
 
   console.log(pc.bold(`\n=== extract (${extractor.model}) ===`));
-  console.log(`实体注册表现有 ${registry.entityCount()} 条${args.watch ? ` | watch 每 ${args.intervalMs}ms` : ''}`);
+  console.log(`实体注册表现有 ${registry.entityCount()} 条${args.watch ? ` | watch 每 ${args.intervalMs}ms` : ''}${ledger ? ` | ${ledger.describe()}` : ''}`);
 
   let done = 0;
   let failed = 0;
@@ -125,6 +130,13 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
     intervalMs: args.intervalMs,
     runOnce: processBatch,
     hasWork: (n) => n > 0,
+    shouldStop: ledger
+      ? () => {
+          if (!ledger.exceeded()) return false;
+          console.log(pc.yellow(`  ⏹ 预算已花完（${ledger.describe()}），优雅收尾；同 db 续跑会接着累计`));
+          return true;
+        }
+      : undefined,
   });
 
   const t = tokenSnapshot();
@@ -132,7 +144,8 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
   console.log(pc.bold(`\n--- extract 结果 ---`));
   console.log(`成功 ${done} | 失败/跳过 ${failed} | 实体注册表 ${registry.entityCount()} 条`);
   if (args.feedback) console.log(pc.dim(`回灌：related_urls 候选 +${fedUrls} 条 | 新实体关键词 +${fedKeywords} 条（待 search-expand / score-candidates 消费）`));
-  console.log(pc.dim(`flash tokens in/out ${t.flashIn}/${t.flashOut} | 估算成本 $${cost.flash.toFixed(4)}`));
+  console.log(pc.dim(`flash tokens in/out ${t.flashIn}/${t.flashOut} | 估算成本 $${cost.flash.toFixed(4)}${ledger ? ` | ${ledger.describe()}` : ''}`));
+  ledger?.uninstall();
   db.close();
   return { done, failed };
 }
@@ -145,6 +158,7 @@ export function parseExtractArgs(argv: string[]): ExtractArgs {
     feedback: true,
     watch: false,
     intervalMs: 5000,
+    budgetUsd: 0,
   };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -154,6 +168,7 @@ export function parseExtractArgs(argv: string[]): ExtractArgs {
     else if (t === '--no-feedback') a.feedback = false;
     else if (t === '--watch') a.watch = true;
     else if (t === '--interval') a.intervalMs = parseNonNegInt(argv[++i], '--interval');
+    else if (t === '--budget') a.budgetUsd = parsePositiveFloat(argv[++i], '--budget');
   }
   if (a.limit < 1) throw new ArgError('--limit 必须大于 0');
   return a;

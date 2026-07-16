@@ -1,4 +1,6 @@
 import { fetch as undiciFetch } from 'undici';
+import { isIP } from 'node:net';
+import { resolve4 } from 'node:dns/promises';
 import pRetry, { AbortError } from 'p-retry';
 import { z } from 'zod';
 import { settings } from '../config.js';
@@ -103,9 +105,31 @@ export function toPageLabel(response: ServiceResponse): PageLabel {
   });
 }
 
+let resolvedClassifierUrl: string | null = null;
+/**
+ * 预解析分类服务主机名为 IP 直连：proxychains 的 proxy_dns 会劫持 getaddrinfo，
+ * 把内网服务名（如 compose 网络里的 qwen-classifier）送去远端解析导致连不上；
+ * resolve4 走 c-ares（不经 getaddrinfo），能用容器内 DNS 正常解析，解出的内网 IP
+ * 命中 proxychains localnet 直连。IP/localhost 不处理；解析失败保持原 URL。
+ */
+async function classifierUrl(): Promise<string> {
+  if (resolvedClassifierUrl) return resolvedClassifierUrl;
+  const u = new URL(settings.QWEN_CLASSIFIER_URL);
+  if (u.hostname !== 'localhost' && !isIP(u.hostname)) {
+    try {
+      const [ip] = await resolve4(u.hostname);
+      if (ip) u.hostname = ip;
+    } catch {
+      // 解析失败 → 保持原主机名，交给常规 DNS
+    }
+  }
+  resolvedClassifierUrl = u.toString();
+  return resolvedClassifierUrl;
+}
+
 /** 调本地 Qwen4B 分类服务给单页打标；服务不可达/响应非法时抛错（由调用方 catch）。 */
 export async function classifyPageViaQwen(input: QwenClassifyInput): Promise<PageLabel> {
-  const url = settings.QWEN_CLASSIFIER_URL;
+  const url = await classifierUrl();
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (settings.QWEN_API_KEY) headers.Authorization = `Bearer ${settings.QWEN_API_KEY}`;
   const payload = buildRequestBody(

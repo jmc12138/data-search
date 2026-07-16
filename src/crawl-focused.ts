@@ -15,7 +15,8 @@ import { makeClassifier, type Classifier } from './crawl/classifier.js';
 import { RobotsGate } from './crawl/robots.js';
 import { LabelRepository } from './classification/label-repository.js';
 import { isLabelProvider, type LabelProvider } from './llm.js';
-import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
+import { ArgError, parseNonNegInt, parsePositiveFloat, parseRequiredString } from './args.js';
+import { BudgetLedger } from './llm/budget.js';
 import { reexecWithProxychainsIfNeeded } from './proxychains.js';
 import { readUrlsFile } from './url-input.js';
 import { isMainModule } from './main-module.js';
@@ -47,6 +48,8 @@ export interface FocusCrawlArgs {
   robots: boolean;
   mode: CrawlMode;
   outDir: string;
+  /** DeepSeek 预算上限（USD，同 db 跨轮次累计）；0=不限。 */
+  budgetUsd: number;
 }
 
 function isBlacklisted(domain: string): boolean {
@@ -341,6 +344,8 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   // 上一轮异常退出可能留下永久 fetching 的孤儿行，启动时重置回 queued 续跑。
   const stale = frontier.resetStaleFetching();
   if (stale > 0) console.log(pc.yellow(`  ↻ 重置上轮遗留的 ${stale} 条 fetching 行回 queued`));
+  const ledger = args.budgetUsd > 0 ? new BudgetLedger(db, args.budgetUsd) : null;
+  ledger?.install();
   const labels = new LabelRepository(db);
   const metricsStore = new MetricsStore(db);
   const classifier = args.classify ? makeClassifier(args.provider) : null;
@@ -362,7 +367,7 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   const metrics = newMetrics(args.mode);
   const order = args.mode === 'bfs' ? 'fifo' : 'priority';
   console.log(pc.bold(`\n=== focus-crawl (${args.mode}) ===`));
-  console.log(`种子 ${seedUrls.length} | 分类 ${classifier ? classifier.model : '关闭'} | 语义 ${scorer?.ready() ? 'BGE-M3' : '词面'} | robots ${robots ? '开' : '关'} | 上限 ${args.maxPages} 页`);
+  console.log(`种子 ${seedUrls.length} | 分类 ${classifier ? classifier.model : '关闭'} | 语义 ${scorer?.ready() ? 'BGE-M3' : '词面'} | robots ${robots ? '开' : '关'} | 上限 ${args.maxPages} 页${ledger ? ` | ${ledger.describe()}` : ''}`);
 
   const domainGate = makeDomainGate(F.PER_DOMAIN_CONCURRENCY);
   // 连续流水线：N 个 worker 各自从 frontier 取活，慢页只占一个槽位，不再整批等最慢一页。
@@ -376,9 +381,17 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
     const s = frontier.stats();
     console.log(pc.dim(`  已处理 ${processed} | keep ${metrics.keep} (harvest ${(harvestRate(metrics) * 100).toFixed(1)}%) | 新入队 ${metrics.enqueued} | frontier 剩 ${s.queued}`));
   };
+  let budgetStopLogged = false;
   const workerLoop = async (): Promise<void> => {
     for (;;) {
       if (claimed >= args.maxPages) return;
+      if (ledger?.exceeded()) {
+        if (!budgetStopLogged) {
+          budgetStopLogged = true;
+          console.log(pc.yellow(`  ⏹ 预算已花完（${ledger.describe()}），优雅收尾；同 db 续跑会接着累计`));
+        }
+        return;
+      }
       if (!buffer.length) {
         buffer.push(...frontier.dequeue(Math.min(args.batch, args.maxPages - claimed), order));
         if (!buffer.length) {
@@ -448,7 +461,9 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
     note,
   });
   console.log(pc.dim(`本轮指标已落库 crawl_runs（run_id ${runId}）；查看历史: npm run report -- --db ${args.db}`));
+  if (ledger) console.log(pc.dim(ledger.describe()));
 
+  ledger?.uninstall();
   store.close();
   return metrics;
 }
@@ -476,6 +491,7 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
     robots: true,
     mode: 'focused',
     outDir: 'data/focus',
+    budgetUsd: 0,
   };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -496,6 +512,7 @@ export function parseFocusCrawlArgs(argv: string[]): FocusCrawlArgs {
     else if (t === '--no-semantic') a.semantic = false;
     else if (t === '--no-classify') a.classify = false;
     else if (t === '--no-robots') a.robots = false;
+    else if (t === '--budget') a.budgetUsd = parsePositiveFloat(argv[++i], '--budget');
   }
   if (a.maxPages < 1) throw new ArgError('--max-pages 必须大于 0');
   if (a.batch < 1) throw new ArgError('--batch 必须大于 0');

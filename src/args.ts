@@ -32,6 +32,15 @@ export function parseUnitFloat(raw: unknown, flag: string): number {
   return n;
 }
 
+/** 把字符串解析为正浮点数（如 --budget 的美元数）；非数字/<=0 一律抛 ArgError。 */
+export function parsePositiveFloat(raw: unknown, flag: string): number {
+  const n = typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  if (typeof raw !== 'string' || !raw.trim() || !Number.isFinite(n) || n <= 0) {
+    throw new ArgError(`${flag} 需要一个大于 0 的数，收到: ${JSON.stringify(raw)}`);
+  }
+  return n;
+}
+
 /** 必填字符串参数（如 --db 的路径）；缺失/空白抛 ArgError。返回去首尾空白后的值。 */
 export function parseRequiredString(raw: unknown, flag: string): string {
   if (typeof raw !== 'string' || !raw.trim()) {

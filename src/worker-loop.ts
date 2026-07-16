@@ -16,6 +16,8 @@ export interface WatchLoopOptions<T> {
   runOnce: () => T | Promise<T>;
   /** 判断本批是否处理了活；watch 模式下无活则睡 intervalMs 再轮询。 */
   hasWork: (result: T) => boolean;
+  /** 每批前检查；返回 true 则不再跑新批直接收尾（如预算花完）。 */
+  shouldStop?: () => boolean;
 }
 
 /**
@@ -25,10 +27,12 @@ export interface WatchLoopOptions<T> {
  */
 export async function runWatchLoop<T>(opts: WatchLoopOptions<T>): Promise<void> {
   if (!opts.watch) {
+    if (opts.shouldStop?.()) return;
     await opts.runOnce();
     return;
   }
   for (;;) {
+    if (opts.shouldStop?.()) return;
     const r = await opts.runOnce();
     if (!opts.hasWork(r)) await sleep(opts.intervalMs);
   }
