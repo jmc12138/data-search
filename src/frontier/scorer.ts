@@ -91,6 +91,18 @@ export function lexicalRelevance(candidate: Candidate): number {
 }
 
 /**
+ * 无父页上下文的 URL 打分（线4 用于给搜索结果 / related_urls 候选打分）：
+ * 只用 URL/域名先验 + 相关度（语义或词面），黑名单/强负先验直接归零。
+ * priority = 0.5·URL先验 + 0.5·相关度。Qwen3-4B LoRA 上线后可实现同一 UrlScorer 接口替换。
+ */
+export function scoreDiscoveredUrl(candidate: Candidate, semantic?: number): number {
+  const up = urlPrior(candidate);
+  if (up <= 0) return 0; // 黑名单 / 完全跑题
+  const rel = semantic ?? lexicalRelevance(candidate);
+  return clamp01(0.5 * up + 0.5 * rel);
+}
+
+/**
  * 融合打分：priority = α·父页价值 + β·相关度 + γ·URL先验 − δ·深度罚 − ε·同域饱和。
  * 结果 clamp 到 [0,1]，并返回各路子分供审计/调参。
  */

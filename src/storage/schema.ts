@@ -12,6 +12,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export function applySchema(db: InstanceType<typeof Database>): void {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
+  db.pragma('busy_timeout = 5000');
   migrateLegacyLabels(db);
   const schema = readFileSync(join(HERE, 'schema.sql'), 'utf8');
   db.exec(schema);

@@ -1,5 +1,6 @@
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA busy_timeout=5000;   -- 四条流水线可并行写同一库，撞锁时自动等待而非报错
 
 CREATE TABLE IF NOT EXISTS pages (
   url_hash TEXT PRIMARY KEY,
@@ -75,7 +76,7 @@ CREATE TABLE IF NOT EXISTS crawl_frontier (
   priority    REAL NOT NULL,        -- 融合评分（见 src/frontier/scorer.ts）
   depth       INTEGER NOT NULL DEFAULT 0,   -- 距最初种子的跳数
   tunnel_hops INTEGER NOT NULL DEFAULT 0,   -- 连续穿隧(经不相关页)跳数，见 tunneling
-  source      TEXT NOT NULL,        -- seed | outlink | directory | survey
+  source      TEXT NOT NULL,        -- seed | outlink | directory | survey | search | related
   parent_hash TEXT,                 -- 来源父页 url_hash
   status      TEXT NOT NULL DEFAULT 'queued', -- queued | fetching | done | skipped | blocked
   score_json  TEXT,                 -- 各路子分，便于调参/审计
@@ -147,6 +148,32 @@ CREATE TABLE IF NOT EXISTS asset_instances (  -- 具体活体实例（隶属某�
   updated_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_asset_instances_entity ON asset_instances(entity_id);
+
+-- 线2 出口A：flash 抽取发现"新软件/实体"→生成的待搜索关键词队列（线3 search-expand 消费）。
+CREATE TABLE IF NOT EXISTS search_keywords (
+  keyword_norm  TEXT PRIMARY KEY,     -- 归一化去重键（已知关键词不重复搜）
+  keyword       TEXT NOT NULL,        -- 原始关键词
+  origin_entity TEXT,                 -- 触发它的实体 id（哪个新软件）
+  status        TEXT NOT NULL DEFAULT 'pending', -- pending | done | skipped
+  result_count  INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL,
+  searched_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_search_keywords_status ON search_keywords(status);
+
+-- 待打分候选 URL 队列：线3(搜索结果 kind=search) 与 线2出口B(related_urls kind=related) 都写这里，
+-- 由 线4 score-candidates 统一打分后入 crawl_frontier。见 docs/四线闭环-发现引擎-方案.md。
+CREATE TABLE IF NOT EXISTS url_candidates (
+  url_hash    TEXT PRIMARY KEY,       -- normalizeUrl 后 urlHash（去重）
+  url         TEXT NOT NULL,
+  kind        TEXT NOT NULL,          -- search | related
+  origin      TEXT,                   -- 来源关键词 / 来源页 url_hash
+  status      TEXT NOT NULL DEFAULT 'pending', -- pending | enqueued | rejected
+  score       REAL,
+  created_at  TEXT NOT NULL,
+  scored_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_url_candidates_status ON url_candidates(status);
 
 -- 每轮 focus-crawl 结束落一行运行指标，供跨轮对比/趋势/看板（见 src/crawl/metrics-store.ts、src/report.ts）。
 CREATE TABLE IF NOT EXISTS crawl_runs (

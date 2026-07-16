@@ -10,6 +10,9 @@ import { MIN_BODY_CHARS } from './runtime-constants.js';
 import { flashExtractor, type Extractor } from './extraction/extractor.js';
 import { EntityRegistry } from './extraction/registry.js';
 import { loadEntitySeeds } from './extraction/seed.js';
+import { CandidateStore, type CandidateInput } from './discovery/candidate-store.js';
+import { KeywordStore } from './discovery/keyword-store.js';
+import { keywordsForEntities } from './discovery/keyword-gen.js';
 
 type DB = InstanceType<typeof Database>;
 
@@ -17,20 +20,39 @@ export interface ExtractArgs {
   db: string;
   limit: number;
   concurrency: number;
+  feedback: boolean;
+  watch: boolean;
+  intervalMs: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 interface KeepPage {
   url_hash: string;
+  url: string | null;
   domain: string | null;
   title: string | null;
   text: string | null;
+}
+
+/** 把 flash 产出的 related_urls 相对链接解析成绝对 URL（相对 base 页 URL）。 */
+function resolveRelated(rawUrl: string, base: string | null): string | null {
+  const u = (rawUrl ?? '').trim();
+  if (!u) return null;
+  try {
+    return base ? new URL(u, base).toString() : new URL(u).toString();
+  } catch {
+    return null;
+  }
 }
 
 /** 查未抽取的 keep 页（is_asset∨is_discovery、有实质正文）。 */
 export function selectKeepPages(db: DB, limit: number): KeepPage[] {
   return db
     .prepare(
-      `SELECT p.url_hash AS url_hash, p.domain AS domain, p.title AS title, p.text AS text
+      `SELECT p.url_hash AS url_hash, p.url AS url, p.domain AS domain, p.title AS title, p.text AS text
        FROM pages p
        JOIN page_labels l ON l.url_hash = p.url_hash
        WHERE p.status = 'ok'
@@ -45,56 +67,94 @@ export function selectKeepPages(db: DB, limit: number): KeepPage[] {
 
 export async function runExtract(args: ExtractArgs, extractor: Extractor = flashExtractor()): Promise<{ done: number; failed: number }> {
   const db = new Database(args.db);
-  db.pragma('busy_timeout = 5000');
   applySchema(db);
   const registry = new EntityRegistry(db);
   registry.seed(loadEntitySeeds());
+  const candidates = new CandidateStore(db);
+  const keywords = new KeywordStore(db);
+  let fedUrls = 0;
+  let fedKeywords = 0;
 
-  const pages = selectKeepPages(db, args.limit);
   console.log(pc.bold(`\n=== extract (${extractor.model}) ===`));
-  console.log(`待抽取 keep 页 ${pages.length} | 实体注册表现有 ${registry.entityCount()} 条`);
-  if (!pages.length) {
-    db.close();
-    return { done: 0, failed: 0 };
-  }
+  console.log(`实体注册表现有 ${registry.entityCount()} 条${args.watch ? ` | watch 每 ${args.intervalMs}ms` : ''}`);
 
   let done = 0;
   let failed = 0;
-  await runConcurrent(
-    pages.map((p) => async () => {
-      try {
-        const ext = await extractor.extract(p);
-        if (!ext) {
+
+  // 单批：取一批未抽 keep 页 → flash 抽取 → 落库 + 回灌。返回本批处理页数。
+  const processBatch = async (): Promise<number> => {
+    const pages = selectKeepPages(db, args.limit);
+    if (!pages.length) return 0;
+    await runConcurrent(
+      pages.map((p) => async () => {
+        try {
+          const ext = await extractor.extract(p);
+          if (!ext) {
+            failed++;
+            return;
+          }
+          const r = registry.saveExtraction(p.url_hash, ext, extractor.model);
+          done++;
+          if (args.feedback) {
+            // 线2出口B：本页有用外链 related_urls → 候选队列（kind=related）。
+            const rel: CandidateInput[] = [];
+            for (const ru of ext.related_urls) {
+              const abs = resolveRelated(ru.url, p.url);
+              if (abs) rel.push({ url: abs, kind: 'related', origin: p.url_hash });
+            }
+            fedUrls += candidates.add(rel);
+            // 线2出口A：本页首次新建的实体 → 搜索关键词队列（已知不重复）。
+            const kws = keywordsForEntities(r.created).map((keyword) => ({ keyword }));
+            fedKeywords += keywords.add(kws);
+          }
+          console.log(pc.dim(`  ✓ ${p.domain ?? p.url_hash}: +${r.entities} 实体 / +${r.instances} 实例`));
+        } catch (e) {
           failed++;
-          return;
+          console.error(pc.red(`  ✗ ${p.domain ?? p.url_hash}: ${(e as Error).message}`));
         }
-        const r = registry.saveExtraction(p.url_hash, ext, extractor.model);
-        done++;
-        console.log(pc.dim(`  ✓ ${p.domain ?? p.url_hash}: +${r.entities} 实体 / +${r.instances} 实例`));
-      } catch (e) {
-        failed++;
-        console.error(pc.red(`  ✗ ${p.domain ?? p.url_hash}: ${(e as Error).message}`));
-      }
-    }),
-    args.concurrency,
-  );
+      }),
+      args.concurrency,
+    );
+    return pages.length;
+  };
+
+  if (!args.watch) {
+    await processBatch();
+  } else {
+    // 常驻消费：抓取流水线持续产 keep 页时，本进程自动捡起来抽，四线并行长跑。
+    for (;;) {
+      const n = await processBatch();
+      if (!n) await sleep(args.intervalMs);
+    }
+  }
 
   const t = tokenSnapshot();
   const cost = estimatedCostUsd();
   console.log(pc.bold(`\n--- extract 结果 ---`));
   console.log(`成功 ${done} | 失败/跳过 ${failed} | 实体注册表 ${registry.entityCount()} 条`);
+  if (args.feedback) console.log(pc.dim(`回灌：related_urls 候选 +${fedUrls} 条 | 新实体关键词 +${fedKeywords} 条（待 search-expand / score-candidates 消费）`));
   console.log(pc.dim(`flash tokens in/out ${t.flashIn}/${t.flashOut} | 估算成本 $${cost.flash.toFixed(4)}`));
   db.close();
   return { done, failed };
 }
 
 export function parseExtractArgs(argv: string[]): ExtractArgs {
-  const a: ExtractArgs = { db: settings.DB_PATH, limit: 500, concurrency: settings.LLM_CONCURRENCY };
+  const a: ExtractArgs = {
+    db: settings.DB_PATH,
+    limit: 500,
+    concurrency: settings.LLM_CONCURRENCY,
+    feedback: true,
+    watch: false,
+    intervalMs: 5000,
+  };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     if (t === '--db') a.db = parseRequiredString(argv[++i], '--db');
     else if (t === '--limit') a.limit = parseNonNegInt(argv[++i], '--limit');
     else if (t === '--concurrency') a.concurrency = parseNonNegInt(argv[++i], '--concurrency');
+    else if (t === '--no-feedback') a.feedback = false;
+    else if (t === '--watch') a.watch = true;
+    else if (t === '--interval') a.intervalMs = parseNonNegInt(argv[++i], '--interval');
   }
   if (a.limit < 1) throw new ArgError('--limit 必须大于 0');
   return a;
