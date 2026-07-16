@@ -60,9 +60,7 @@ export class FrontierStore {
       `INSERT INTO crawl_frontier
          (url_hash, url, domain, priority, depth, tunnel_hops, source, parent_hash, status, score_json, enqueued_at, updated_at)
        VALUES (@url_hash, @url, @domain, @priority, @depth, @tunnel_hops, @source, @parent_hash, 'queued', @score_json, @now, @now)
-       ON CONFLICT(url_hash) DO UPDATE SET
-         priority = MAX(priority, excluded.priority),
-         updated_at = excluded.updated_at`,
+       ON CONFLICT(url_hash) DO NOTHING`,
     );
     // 单条原子 UPDATE…RETURNING：多进程同时 dequeue 也不会取到同一批行。
     this.dequeuePriority = db.prepare(
@@ -99,8 +97,8 @@ export class FrontierStore {
     const tx = this.db.transaction((rows: FrontierEntry[]) => {
       for (const e of rows) {
         const hash = urlHash(e.normalizedUrl);
-        const existed = this.existsStmt.get(hash) !== undefined;
-        this.insert.run({
+        // 新行一条 INSERT 搞定；已存在（changes=0）才补一条抬升优先级的 UPDATE。
+        const info = this.insert.run({
           url_hash: hash,
           url: e.url,
           domain: e.domain ?? null,
@@ -112,7 +110,8 @@ export class FrontierStore {
           score_json: e.scores ? JSON.stringify(e.scores) : null,
           now,
         });
-        if (!existed) added++;
+        if (info.changes > 0) added++;
+        else this.bump.run({ url_hash: hash, priority: e.priority, now });
       }
     });
     tx(entries);
@@ -145,6 +144,19 @@ export class FrontierStore {
 
   has(normalizedUrl: string): boolean {
     return this.existsStmt.get(urlHash(normalizedUrl)) !== undefined;
+  }
+
+  /** 批量存在性查询：返回已在 frontier 里的 url_hash 集合。 */
+  knownHashes(hashes: string[]): Set<string> {
+    const out = new Set<string>();
+    for (let i = 0; i < hashes.length; i += 500) {
+      const chunk = hashes.slice(i, i + 500);
+      const rows = this.db
+        .prepare(`SELECT url_hash FROM crawl_frontier WHERE url_hash IN (${chunk.map(() => '?').join(',')})`)
+        .all(...chunk) as Array<{ url_hash: string }>;
+      for (const r of rows) out.add(r.url_hash);
+    }
+    return out;
   }
 
   stats(): FrontierStats {

@@ -88,4 +88,15 @@ describe('FrontierStore.mark / stats / domain', () => {
     expect(f.stats()).toMatchObject({ done: 1, blocked: 1, fetching: 0 });
     db.close();
   });
+
+  it('knownHashes 批量返回已在队的 hash', () => {
+    const db = freshDb();
+    const f = new FrontierStore(db);
+    f.enqueue([entry('https://a.com/1', 0.5)]);
+    const known = f.dequeue(1)[0].url_hash;
+    const result = f.knownHashes([known, 'not-in-frontier']);
+    expect(result.has(known)).toBe(true);
+    expect(result.has('not-in-frontier')).toBe(false);
+    db.close();
+  });
 });

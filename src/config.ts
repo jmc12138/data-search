@@ -97,6 +97,7 @@ export const config = {
     ENQUEUE_THRESHOLD: 0.25, // 低于此分不入队（防跑题）
     MAX_DEPTH: 5, // 最大爬取深度
     PER_DOMAIN_CAP: 200, // 同域抓取软上限（用于饱和惩罚归一）
+    PER_DOMAIN_CONCURRENCY: 2, // 同域同时在飞请求上限（礼貌抓取，防 429/封禁；0=不限）
     MAX_TUNNEL_HOPS: 2, // tunneling：低相关页允许的连续穿隧跳数
     // role → 父页价值基分（0~1）
     ROLE_SCORES: {

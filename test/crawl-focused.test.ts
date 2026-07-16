@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../src/storage/schema.js';
 import { SqliteStore } from '../src/storage/sqlite-store.js';
 import { FrontierStore } from '../src/frontier/frontier-store.js';
-import { expandCandidates } from '../src/crawl-focused.js';
+import { expandCandidates, makeDomainGate } from '../src/crawl-focused.js';
 import { normalizeUrl } from '../src/normalize.js';
 import type { FrontierRow } from '../src/frontier/frontier-store.js';
 import type { PageLabel } from '../src/taxonomy.js';
@@ -100,5 +100,40 @@ describe('expandCandidates', () => {
     expect(cands.length).toBeGreaterThanOrEqual(focusedCount);
     expect(new Set(cands.map((c) => c.priority)).size).toBe(1);
     expect(cands.every((c) => c.tunnelHops === 0)).toBe(true);
+  });
+});
+
+describe('makeDomainGate', () => {
+  it('同域串行受限、异域并行不受影响', async () => {
+    const gate = makeDomainGate(1);
+    let aActive = 0;
+    let aMaxActive = 0;
+    const task = (): Promise<void> =>
+      new Promise((resolve) => {
+        aActive++;
+        aMaxActive = Math.max(aMaxActive, aActive);
+        setTimeout(() => {
+          aActive--;
+          resolve();
+        }, 5);
+      });
+    await Promise.all([
+      gate('a.com', task),
+      gate('a.com', task),
+      gate('b.com', task),
+    ]);
+    expect(aMaxActive).toBeLessThanOrEqual(2); // a.com 串行 + b.com 一个并行
+  });
+
+  it('domain 为空或不限并发时直接执行', async () => {
+    const unlimited = makeDomainGate(0);
+    let ran = 0;
+    await unlimited('a.com', async () => {
+      ran++;
+    });
+    await makeDomainGate(1)(null, async () => {
+      ran++;
+    });
+    expect(ran).toBe(2);
   });
 });

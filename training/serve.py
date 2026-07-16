@@ -13,8 +13,10 @@ data-search 的 Node 侧（src/classification/qwen-classifier.ts）POST 页面�
 契约：
     POST /classify  {"domain": "...", "title": "...", "text": "..."}
         → {"is_asset": bool, "asset_type": str|null, "is_discovery": bool,
-           "discovery_type": str|null, "role": str|null}
+           "discovery_type": str|null, "role": str|null, "confidence": 0~1}
     GET  /health    → {"status": "ok", "run_dir": "...", "dimensions": [...]}
+
+鉴权：环境变量 QWEN_API_KEY 非空时，/classify 必须带 Authorization: Bearer <key>，否则 401。
 """
 from __future__ import annotations
 
@@ -44,12 +46,14 @@ class ClassifyRequest(BaseModel):
 
 
 def build_app(run_dir: str):
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Header, HTTPException
 
     runtime = load_inference_run(run_dir)
     _, label_map, *_ = runtime
     # 模型/张量前向非线程安全（batch=1），用锁串行化；FastAPI 把同步 def 放线程池跑。
     lock = threading.Lock()
+    # 可选 Bearer 鉴权：设了 QWEN_API_KEY 就必须带 Authorization: Bearer <key>。
+    api_key = os.environ.get("QWEN_API_KEY", "").strip()
 
     app = FastAPI(title="qwen4b page classifier")
 
@@ -58,7 +62,9 @@ def build_app(run_dir: str):
         return {"status": "ok", "run_dir": run_dir, "dimensions": list(label_map.dimensions)}
 
     @app.post("/classify")
-    def classify(req: ClassifyRequest) -> dict:
+    def classify(req: ClassifyRequest, authorization: str | None = Header(default=None)) -> dict:
+        if api_key and authorization != f"Bearer {api_key}":
+            raise HTTPException(status_code=401, detail="invalid or missing bearer token")
         with lock:
             return predict_text(req.text, runtime)
 

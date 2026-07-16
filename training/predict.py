@@ -79,13 +79,19 @@ def predict_texts(texts: list[str], runtime) -> list[dict]:
             batch["attention_mask"].to(device),
             batch["chunk_counts"].to(device),
         )
+    # 各维 softmax 概率：argmax 类的概率均值作为页级 confidence（非校准，仅供相对比较）。
+    probs = {dim: torch.softmax(logits[dim].float(), dim=-1) for dim in label_map.dimensions}
     predictions = []
     for index in range(len(texts)):
-        prediction = {
-            dim: label_map.decode(dim, int(logits[dim][index].argmax(-1).item()))
-            for dim in label_map.dimensions
-        }
-        predictions.append(normalize_prediction(prediction))
+        prediction = {}
+        confidences = []
+        for dim in label_map.dimensions:
+            top = int(logits[dim][index].argmax(-1).item())
+            prediction[dim] = label_map.decode(dim, top)
+            confidences.append(float(probs[dim][index][top].item()))
+        result = normalize_prediction(prediction)
+        result["confidence"] = round(sum(confidences) / len(confidences), 4)
+        predictions.append(result)
     return predictions
 
 

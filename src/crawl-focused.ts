@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import pLimit, { type LimitFunction } from 'p-limit';
 import pc from 'picocolors';
 import { mkdirSync } from 'node:fs';
 import { relative } from 'node:path';
@@ -18,6 +19,7 @@ import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { reexecWithProxychainsIfNeeded } from './proxychains.js';
 import { readUrlsFile } from './url-input.js';
 import { isMainModule } from './main-module.js';
+import { sleep } from './worker-loop.js';
 import {
   newMetrics,
   recordFetch,
@@ -101,10 +103,10 @@ export async function expandCandidates(
     ? { classified: true, isAsset: label.is_asset, isDiscovery: label.is_discovery, role: label.role }
     : { classified: false };
 
-  // 去重 + 过滤黑名单/已抓/已在队，避免无谓打分。顺带在同一遍里建 anchor 映射（每链只归一化一次）。
+  // 去重 + 过滤黑名单，避免无谓打分。顺带在同一遍里建 anchor 映射（每链只归一化一次）。
   const seen = new Set<string>();
   const anchorsByUrl = new Map<string, string>();
-  const candidates: Array<{ url: string; normalizedUrl: string; domain: string }> = [];
+  const prelim: Array<{ url: string; normalizedUrl: string; domain: string; hash: string }> = [];
   for (const l of links) {
     const nu = normalizeUrl(l.url);
     anchorsByUrl.set(nu, l.anchor); // 与原实现一致：同一 URL 多次出现取最后一个锚文本
@@ -113,9 +115,14 @@ export async function expandCandidates(
     seen.add(hash);
     const dom = domainOf(l.url);
     if (!dom || isBlacklisted(dom)) continue;
-    if (store.statusOf(hash) === 'ok' || frontier.has(nu)) continue;
-    candidates.push({ url: l.url, normalizedUrl: nu, domain: dom });
+    prelim.push({ url: l.url, normalizedUrl: nu, domain: dom, hash });
   }
+  if (!prelim.length) return [];
+  // 已抓/已在队的过滤用批量 IN 查询（百链页从几百次点查降到两次）。
+  const hashes = prelim.map((c) => c.hash);
+  const pageStatus = store.statusesOf(hashes);
+  const inFrontier = frontier.knownHashes(hashes);
+  const candidates = prelim.filter((c) => pageStatus.get(c.hash) !== 'ok' && !inFrontier.has(c.hash));
   if (!candidates.length) return [];
   const semantics = !bfs && scorer
     ? await scorer.relevanceBatch(candidates.map((c) => `${anchorsByUrl.get(c.normalizedUrl) ?? ''} ${c.url}`))
@@ -157,6 +164,22 @@ export async function expandCandidates(
   return out;
 }
 
+/** 每域并发闸门：同一域同时最多 n 个请求，避免全局并发集中打一个站触发 429/封禁。 */
+export function makeDomainGate(perDomain: number): <T>(domain: string | null, task: () => Promise<T>) => Promise<T> {
+  const limiters = new Map<string, LimitFunction>();
+  return (domain, task) => {
+    if (!domain || perDomain <= 0) return task();
+    let lim = limiters.get(domain);
+    if (!lim) {
+      lim = pLimit(perDomain);
+      limiters.set(domain, lim);
+    }
+    return lim(task);
+  };
+}
+
+type DomainGate = ReturnType<typeof makeDomainGate>;
+
 async function processRow(
   row: FrontierRow,
   store: SqliteStore,
@@ -167,6 +190,7 @@ async function processRow(
   robots: RobotsGate | null,
   dirs: { raw: string; text: string },
   metrics: CrawlMetrics,
+  domainGate: DomainGate,
 ): Promise<void> {
   const nu = normalizeUrl(row.url);
   const hash = urlHash(nu);
@@ -196,7 +220,7 @@ async function processRow(
     text = page?.text ?? null;
     links = store.outLinks(hash);
   } else {
-    const p = await fetchPage(row.url);
+    const p = await domainGate(domain, () => fetchPage(row.url));
     const { rawHtmlPath } = await savePageArtifacts(p, nu, dirs.raw, dirs.text);
     p.rawHtml = undefined; // 落盘后尽早释放大 HTML 字符串
     const htmlRel = rawHtmlPath ? relative(process.cwd(), rawHtmlPath) : undefined;
@@ -293,30 +317,48 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   console.log(pc.bold(`\n=== focus-crawl (${args.mode}) ===`));
   console.log(`种子 ${seedUrls.length} | 分类 ${classifier ? classifier.model : '关闭'} | 语义 ${scorer?.ready() ? 'BGE-M3' : '词面'} | robots ${robots ? '开' : '关'} | 上限 ${args.maxPages} 页`);
 
-  const pLimit = (await import('p-limit')).default;
-  const lim = pLimit(settings.CONCURRENCY);
+  const domainGate = makeDomainGate(F.PER_DOMAIN_CONCURRENCY);
+  // 连续流水线：N 个 worker 各自从 frontier 取活，慢页只占一个槽位，不再整批等最慢一页。
+  // 不变式：refill 时 buffer 为空且 want 受配额限制 → claimed + buffer.length ≤ maxPages，
+  // 因此到顶时 buffer 必空，不会有行被置成 fetching 后无人处理。
+  const buffer: FrontierRow[] = [];
+  let claimed = 0;
   let processed = 0;
-  while (processed < args.maxPages) {
-    const batch = frontier.dequeue(Math.min(args.batch, args.maxPages - processed), order);
-    if (!batch.length) break;
-    await Promise.all(
-      batch.map((row) =>
-        lim(async () => {
-          try {
-            await processRow(row, store, frontier, labels, classifier, scorer, robots, dirs, metrics);
-          } catch (e) {
-            // 处理中抛异常的页标 skipped（而非 done），统计与排查时能与正常完成区分。
-            frontier.mark(row.url_hash, 'skipped');
-            metrics.skipped++;
-            console.error(pc.red(`  ✗ ${row.url}: ${(e as Error).message}`));
-          }
-        }),
-      ),
-    );
-    processed += batch.length;
+  let inflight = 0;
+  const logProgress = (): void => {
     const s = frontier.stats();
     console.log(pc.dim(`  已处理 ${processed} | keep ${metrics.keep} (harvest ${(harvestRate(metrics) * 100).toFixed(1)}%) | 新入队 ${metrics.enqueued} | frontier 剩 ${s.queued}`));
-  }
+  };
+  const workerLoop = async (): Promise<void> => {
+    for (;;) {
+      if (claimed >= args.maxPages) return;
+      if (!buffer.length) {
+        buffer.push(...frontier.dequeue(Math.min(args.batch, args.maxPages - claimed), order));
+        if (!buffer.length) {
+          if (inflight === 0) return; // 队空且无在飞页（不会再有新入队）→ 收工
+          await sleep(200);
+          continue;
+        }
+      }
+      const row = buffer.shift()!;
+      claimed++;
+      inflight++;
+      try {
+        await processRow(row, store, frontier, labels, classifier, scorer, robots, dirs, metrics, domainGate);
+      } catch (e) {
+        // 处理中抛异常的页标 skipped（而非 done），统计与排查时能与正常完成区分。
+        frontier.mark(row.url_hash, 'skipped');
+        metrics.skipped++;
+        console.error(pc.red(`  ✗ ${row.url}: ${(e as Error).message}`));
+      } finally {
+        inflight--;
+      }
+      processed++;
+      if (processed % args.batch === 0 || processed >= args.maxPages) logProgress();
+    }
+  };
+  await Promise.all(Array.from({ length: settings.CONCURRENCY }, () => workerLoop()));
+  if (processed % args.batch !== 0 && processed < args.maxPages) logProgress();
 
   const s = frontier.stats();
   console.log(pc.bold(`\n--- focus-crawl 结果 ---`));

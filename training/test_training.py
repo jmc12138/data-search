@@ -402,6 +402,10 @@ class TrainingPipelineTest(unittest.TestCase):
 
         self.assertEqual(model.calls, 1)
         self.assertEqual([p["is_asset"] for p in predictions], [False, True, False])
+        # confidence = 各维 argmax softmax 概率均值，(0,1] 区间。
+        for p in predictions:
+            self.assertGreater(p["confidence"], 0)
+            self.assertLessEqual(p["confidence"], 1)
         self.assertEqual(predict_texts([], runtime), [])
 
 

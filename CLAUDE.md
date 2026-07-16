@@ -138,7 +138,7 @@ ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量�
   攒成 batch 一次 GPU 前向（`predict_texts`），吞吐远高于逐条串行；URL 含 `/v2/models/`（KServe v2 协议）。
 - **简易 serve.py（开发/调试）**：FastAPI 单进程全局锁串行，`POST /classify {domain,title,text}`。
 
-两种方式返回同一五维标签。`entity_name`/`evidence` 分类器不产（走后续抽取阶段），`confidence` 缺省记 1。
+两种方式返回同一五维标签。`entity_name`/`evidence` 分类器不产（走后续抽取阶段）；`confidence` 为各维 argmax 的 softmax 概率均值（非校准，仅供相对比较）。
 本机推理无按量成本，仅计调用数记入 `qwen` 分桶。
 
 发送的 `text` 用 `composeText(title, body)` 组装，与 `build-dataset.ts` 训练时的 `text`
@@ -148,7 +148,7 @@ ZHIPU_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # OpenAI 端点（按量�
 |---|---|
 | 权重目录 / model id | `src/config.ts` 的 `QWEN_MODEL_PATH`，默认 `/data/datasearch-models/qwen4b-lora-v1-merged`（记入 `page_labels.model`）|
 | 端点 | `.env` 的 `QWEN_CLASSIFIER_URL`，默认 `http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer`（Triton）；简易服务用 `http://127.0.0.1:8000/classify` |
-| 认证 | `.env` 的 `QWEN_API_KEY`（可选 Bearer，本地服务通常留空）|
+| 认证 | `.env` 的 `QWEN_API_KEY`（可选 Bearer；serve.py 设了同名环境变量则强制校验，本地服务通常留空）|
 | 并发 | `src/config.ts` 的 `LABEL_CONCURRENCY['qwen4b']`（默认 8）|
 | 单请求超时 | `src/config.ts` 的 `QWEN_REQUEST_TIMEOUT_MS`（默认 30000）|
 

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { RobotsGate, type RobotsFetch } from '../src/crawl/robots.js';
+import { describe, it, expect, vi } from 'vitest';
+import { RobotsGate, ROBOTS_FAIL_TTL_MS, type RobotsFetch } from '../src/crawl/robots.js';
 
 const robotsTxt = `User-agent: *
 Disallow: /private
@@ -36,5 +36,26 @@ describe('RobotsGate', () => {
   it('非法 URL → 拒绝', async () => {
     const { gate } = gateWith({});
     expect(await gate.allowed('not a url')).toBe(false);
+  });
+
+  it('网络失败（status 0）短 TTL：过期后重取，恢复后遵守 robots', async () => {
+    vi.useFakeTimers();
+    try {
+      let up = false;
+      const calls: string[] = [];
+      const gate = new RobotsGate(async (url) => {
+        calls.push(url);
+        return up ? { status: 200, body: robotsTxt } : { status: 0, body: null };
+      });
+      expect(await gate.allowed('https://w.com/private/a')).toBe(true); // 失败 fail-open
+      expect(await gate.allowed('https://w.com/private/b')).toBe(true); // TTL 内命中缓存
+      expect(calls).toHaveLength(1);
+      up = true;
+      vi.advanceTimersByTime(ROBOTS_FAIL_TTL_MS + 1);
+      expect(await gate.allowed('https://w.com/private/c')).toBe(false); // 过期重取 → 拒绝
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
