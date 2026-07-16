@@ -142,29 +142,73 @@ export function withEmbedCache(embed: Embedder, max: number = EMBED_CACHE_MAX): 
 }
 
 /**
- * 加载 bge-m3 feature-extraction pipeline（走 hf-mirror，国内直连 huggingface.co 不通）。
+ * 加载 bge-m3 embedder：推理跑在 worker 线程（src/frontier/bge-worker.ts），主线程只做消息 RPC。
+ * onnxruntime-node 前向是同步原生调用，放主线程会阻塞事件循环、拖停 fetch/定时器。
  * 与 dataset/chunking.ts 一致：加载失败返回 null，上层降级为词面相关度。
  * 仅在真正跑 focus-crawl 时调用，单测不触发下载。
  */
 export async function makeBgeEmbedder(): Promise<Embedder | null> {
   try {
-    const mod: any = await import('@huggingface/transformers');
-    mod.env.remoteHost = 'https://hf-mirror.com';
-    const pipeline = mod.pipeline ?? mod.default?.pipeline;
-    const extractor: any = await pipeline('feature-extraction', 'Xenova/bge-m3');
-    // 数组输入批量前向（比逐条快数倍）；[n, dim] 张量按行还原。
-    // 分块 + 全局并发闸：BGE 前向是 CPU 重活，不限制时几十个抓取 worker 同时触发推理
-    // 会饿死事件循环，拖停 fetch/DNS（页面卡在 fetching）。
+    const { Worker } = await import('node:worker_threads');
+    const { fileURLToPath } = await import('node:url');
+    // tsx 下加载 .ts：主线程的 tsx 钩子不随 worker 线程继承（execArgv 注入 --import 也不生效），
+    // 用 eval 引导代码在子线程内注册 tsx 再加载；编译产物环境直接加载 .js。
+    const isTs = import.meta.url.endsWith('.ts');
+    const worker = isTs
+      ? new Worker(
+          `require('tsx/cjs/api').register(); require(${JSON.stringify(
+            fileURLToPath(new URL('./bge-worker.ts', import.meta.url)),
+          )});`,
+          { eval: true },
+        )
+      : new Worker(new URL('./bge-worker.js', import.meta.url));
+    type Pending = { resolve: (v: number[][]) => void; reject: (e: Error) => void };
+    const pending = new Map<number, Pending>();
+    let dead: Error | null = null;
+    const failAll = (e: Error): void => {
+      dead = e;
+      for (const p of pending.values()) p.reject(e);
+      pending.clear();
+      worker.unref();
+    };
+    const ready = new Promise<void>((resolve, reject) => {
+      worker.once('message', (m: { type?: string; error?: string }) => {
+        if (m?.type === 'ready' && !m.error) resolve();
+        else reject(new Error(m?.error ?? 'bge worker 初始化失败'));
+      });
+      worker.once('error', (e) => reject(e as Error));
+    });
+    worker.on('message', (m: { id?: number; vectors?: number[][]; error?: string }) => {
+      if (m?.id === undefined) return;
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      if (pending.size === 0) worker.unref(); // 无在飞 RPC 时不阻止进程退出
+      if (m.vectors) p.resolve(m.vectors);
+      else p.reject(new Error(m.error ?? 'bge worker 推理失败'));
+    });
+    worker.on('error', (e) => failAll(e as Error));
+    worker.on('exit', (code) => failAll(new Error(`bge worker 退出（code ${code}）`)));
+    await ready;
+    worker.unref();
+    let nextId = 0;
+    const rpc = (texts: string[]): Promise<number[][]> => {
+      if (dead) return Promise.reject(dead);
+      return new Promise<number[][]>((resolve, reject) => {
+        const id = nextId++;
+        pending.set(id, { resolve, reject });
+        if (pending.size === 1) worker.ref(); // 有在飞 RPC 时保持进程存活直到回包
+        worker.postMessage({ id, texts });
+      });
+    };
+    // 分块 + 全局并发闸：单页几百外链拆成小批发给 worker，主线程始终响应。
     const gate = pLimit(EMBED_CONCURRENCY);
     const embed: Embedder = async (texts: string[]) => {
       if (!texts.length) return [];
       const out: number[][] = [];
       for (let i = 0; i < texts.length; i += EMBED_FORWARD_BATCH) {
         const part = texts.slice(i, i + EMBED_FORWARD_BATCH);
-        const res: any = await gate(() => extractor(part, { pooling: 'mean', normalize: true }));
-        const data = Array.from((res?.data ?? res) as ArrayLike<number>).map(Number);
-        const dim = data.length / part.length;
-        for (let j = 0; j < part.length; j++) out.push(data.slice(j * dim, (j + 1) * dim));
+        out.push(...(await gate(() => rpc(part))));
       }
       return out;
     };

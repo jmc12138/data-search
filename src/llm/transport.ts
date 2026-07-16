@@ -22,10 +22,14 @@ let proxyReady = false;
 
 export function initProxy(): void {
   if (proxyReady) return;
-  try {
-    setGlobalDispatcher(new EnvHttpProxyAgent());
-  } catch {
-    // No proxy configuration means direct connections are already correct.
+  // 没配代理时不装 EnvHttpProxyAgent：直连本就是 undici 默认行为，
+  // 且避免 Node 22 的 [UNDICI-EHPA] experimental 警告。
+  if (settings.HTTPS_PROXY || settings.HTTP_PROXY) {
+    try {
+      setGlobalDispatcher(new EnvHttpProxyAgent());
+    } catch {
+      // ignore：保持默认直连
+    }
   }
   proxyReady = true;
 }
