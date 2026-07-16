@@ -21,6 +21,7 @@ data-search 的 Node 侧（src/classification/qwen-classifier.ts）POST 页面�
 from __future__ import annotations
 
 import argparse
+import hmac
 import os
 import threading
 
@@ -63,7 +64,8 @@ def build_app(run_dir: str):
 
     @app.post("/classify")
     def classify(req: ClassifyRequest, authorization: str | None = Header(default=None)) -> dict:
-        if api_key and authorization != f"Bearer {api_key}":
+        # 常时比较，避免逐字节短路的时序侧信道。
+        if api_key and not hmac.compare_digest(authorization or "", f"Bearer {api_key}"):
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
         with lock:
             return predict_text(req.text, runtime)

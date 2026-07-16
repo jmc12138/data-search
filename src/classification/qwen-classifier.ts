@@ -63,6 +63,7 @@ export function isTritonEndpoint(url: string): boolean {
 export function buildRequestBody(url: string, domain: string, title: string, text: string): string {
   if (isTritonEndpoint(url)) {
     return JSON.stringify({
+      // shape = [batch, dims]：config.pbtxt 有 max_batch_size 时 KServe v2 请求需带 batch 维。
       inputs: [{ name: 'TEXT', shape: [1, 1], datatype: 'BYTES', data: [text] }],
     });
   }

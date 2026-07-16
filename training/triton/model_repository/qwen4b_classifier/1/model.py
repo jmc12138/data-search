@@ -42,6 +42,8 @@ class TritonPythonModel:
                 value.decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value)
                 for value in values
             ]
+            if not decoded:
+                raise pb_utils.TritonModelException("TEXT input is empty")
             counts.append(len(decoded))
             texts.extend(decoded)
 
