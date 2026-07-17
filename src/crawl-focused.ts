@@ -50,6 +50,12 @@ export interface FocusCrawlArgs {
   outDir: string;
   /** DeepSeek 预算上限（USD，同 db 跨轮次累计）；0=不限。 */
   budgetUsd: number;
+  /**
+   * 常驻模式钩子（并行 pipeline 用）：frontier 暂空时若返回 true（下游还有待办，
+   * 会回灌 frontier）则等待而非收工；不提供则队空即收工（原行为）。
+   * 好处：BGE-M3 / 分类器只加载一次，免去分段重载的固定开销。
+   */
+  moreWork?: () => boolean;
 }
 
 function isBlacklisted(domain: string): boolean {
@@ -395,7 +401,12 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
       if (!buffer.length) {
         buffer.push(...frontier.dequeue(Math.min(args.batch, args.maxPages - claimed), order));
         if (!buffer.length) {
-          if (inflight === 0) return; // 队空且无在飞页（不会再有新入队）→ 收工
+          if (inflight === 0) {
+            // 队空且无在飞页：常驻模式下若下游还有待办（会回灌 frontier）则等待，否则收工。
+            if (!args.moreWork?.()) return;
+            await sleep(2000);
+            continue;
+          }
           await sleep(200);
           continue;
         }
@@ -433,7 +444,8 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
     let since = Date.now();
     while (!workersDone) {
       await sleep(1000);
-      if (processed !== last) {
+      // 有进展、或处于常驻空转等待（无在飞页）都不算停滞，重置计时。
+      if (processed !== last || inflight === 0) {
         last = processed;
         since = Date.now();
         continue;

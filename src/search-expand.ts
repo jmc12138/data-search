@@ -19,6 +19,8 @@ export interface SearchExpandArgs {
   pages: number;
   watch: boolean;
   intervalMs: number;
+  /** 外部停止信号（并行 pipeline 收尾用）；返回 true 则 watch 循环优雅退出。 */
+  stop?: () => boolean;
 }
 
 export interface SearchExpandResult {
@@ -82,6 +84,7 @@ export async function runSearchExpand(
     intervalMs: args.intervalMs,
     runOnce,
     hasWork: (r) => r.keywords > 0,
+    shouldStop: args.stop,
   });
 
   const ks = keywords.stats();

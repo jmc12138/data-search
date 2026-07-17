@@ -32,6 +32,8 @@ export interface ScoreCandidatesArgs {
   threshold: number;
   watch: boolean;
   intervalMs: number;
+  /** 外部停止信号（并行 pipeline 收尾用）；返回 true 则 watch 循环优雅退出。 */
+  stop?: () => boolean;
 }
 
 export interface ScoreCandidatesResult {
@@ -115,6 +117,7 @@ export async function runScoreCandidates(
     intervalMs: args.intervalMs,
     runOnce,
     hasWork: (r) => r.scored > 0,
+    shouldStop: args.stop,
   });
 
   const s = candidates.stats();

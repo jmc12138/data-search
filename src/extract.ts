@@ -27,6 +27,8 @@ export interface ExtractArgs {
   intervalMs: number;
   /** DeepSeek 预算上限（USD，同 db 跨轮次累计）；0=不限。 */
   budgetUsd: number;
+  /** 外部停止信号（并行 pipeline 收尾用）；返回 true 则 watch 循环优雅退出。 */
+  stop?: () => boolean;
 }
 
 interface KeepPage {
@@ -130,13 +132,12 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
     intervalMs: args.intervalMs,
     runOnce: processBatch,
     hasWork: (n) => n > 0,
-    shouldStop: ledger
-      ? () => {
-          if (!ledger.exceeded()) return false;
-          console.log(pc.yellow(`  ⏹ 预算已花完（${ledger.describe()}），优雅收尾；同 db 续跑会接着累计`));
-          return true;
-        }
-      : undefined,
+    shouldStop: () => {
+      if (args.stop?.()) return true;
+      if (!ledger?.exceeded()) return false;
+      console.log(pc.yellow(`  ⏹ 预算已花完（${ledger.describe()}），优雅收尾；同 db 续跑会接着累计`));
+      return true;
+    },
   });
 
   const t = tokenSnapshot();

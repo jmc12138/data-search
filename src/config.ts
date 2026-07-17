@@ -16,6 +16,7 @@ const EnvSchema = z.object({
   // 改成 http://127.0.0.1:8000/v2/models/qwen4b_classifier/infer（按 URL 自动识别协议）。
   QWEN_CLASSIFIER_URL: z.string().url().default('http://127.0.0.1:8000/classify'),
   QWEN_API_KEY: z.string().default(''), // 可选：Bearer 鉴权，本地服务通常留空
+  // Serper 密钥：支持多密钥（逗号分隔），随机轮询提升并发、某 key 额度用尽自动摘除。
   SERPER_API_KEY: z.string().default(''),
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
@@ -56,7 +57,7 @@ export const config = {
   LABEL_CONCURRENCY: {
     'glm-5.2': 5,
     'deepseek-pro': 500,
-    'qwen4b': 8, // Triton 动态 batching 下并发攒 batch 一次前向；简易 serve.py 串行时建议降到 1~2
+    'qwen4b': 32, // Triton 动态 batching 下并发攒 batch 一次前向；简易 serve.py 串行时建议降到 1~2
   },
 
   // ---- Serper 检索 ----
@@ -64,8 +65,8 @@ export const config = {
   SERPER_PAGES: 1, // 每个关键词取几页（1 页 ~10 条，每页 1 credit）
 
   // ---- 抓取 ----
-  CONCURRENCY: 60, // 静态抓取并发（fetchPage，HTTP 轻，可高）
-  RENDER_CONCURRENCY: 10, // JS 渲染并发（Playwright，每页~50-100MB，太高会 OOM）
+  CONCURRENCY: 120, // 静态抓取并发（fetchPage，HTTP 轻，网络等待为主不吃核；实际上限看代理出口带宽）
+  RENDER_CONCURRENCY: 20, // JS 渲染并发（Playwright，每页~50-100MB；服务器内存 500G 余量大，20 约占 1-2G）
   REQUEST_TIMEOUT: 8, // fetch 整体超时（秒）；连不上的页快速失败
   HTTP_RETRIES: 1, // fetch 失败重试次数（连接超时/5xx/429）；0=不重试
   MAX_RESPONSE_BYTES: 8 * 1024 * 1024, // 响应体上限(8MB)：超过即截断，防大文件吃满内存
@@ -82,7 +83,18 @@ export const config = {
   PROXYCHAINS_PROXY_PORT: 29999,
 
   // ---- LLM ----
-  LLM_CONCURRENCY: 100, // DeepSeek LLM 并发（429 自动退避）
+  LLM_CONCURRENCY: 400, // DeepSeek LLM 并发（账户允许 400；429 自动退避）
+
+  // ---- pipeline 编排（npm run pipeline；命令行参数可覆盖）----
+  PIPELINE: {
+    PARALLEL: true, // true=四线并行（crawl 常驻产出，extract/search/score watch 常驻消费）；false=按轮串行轮转
+    CRAWL_PAGES_PER_ROUND: 500, // 每段 crawl 抓取页数（--crawl-pages 覆盖）
+    EXTRACT_BATCH: 300, // extract 每批页数（--extract-limit 覆盖）
+    SEARCH_BATCH: 40, // search-expand 每批关键词数（--search-limit 覆盖）
+    WATCH_INTERVAL_MS: 5000, // 并行模式下 extract/search 空转轮询间隔（ms）
+    SCORE_INTERVAL_MS: 3000, // score-candidates 空转轮询间隔（ms）
+    DRAIN_CHECK_MS: 10_000, // crawl 收尾后等待下游队列排空的轮询间隔（ms）
+  },
 
   // ---- agentic expand（Claude Code agent + DeepSeek v4-pro）----
   AGENT_MAX_TURNS: 20, // expand agent 最大轮数（安全阀，agent 通常 3-10 轮完成）
@@ -117,6 +129,7 @@ export const config = {
     PER_DOMAIN_CAP: 200, // 同域抓取软上限（用于饱和惩罚归一）
     PER_DOMAIN_QUEUE_CAP: 300, // 同域 frontier 总量（queued+done+…）硬上限，入队侧拦截防单域发散；0=不限
     PER_DOMAIN_CONCURRENCY: 2, // 同域同时在飞请求上限（礼貌抓取，防 429/封禁；0=不限）
+    DEQUEUE_DOMAIN_SPREAD: true, // 出队域名分散：同批先取不同域（域内仍按优先级），避免并发堆在同域闸门前排队
     MAX_TUNNEL_HOPS: 2, // tunneling：低相关页允许的连续穿隧跳数
     // role → 父页价值基分（0~1）
     ROLE_SCORES: {
@@ -150,4 +163,9 @@ export const config = {
 } as const;
 
 /** 合并：env 凭证 + config 常量。代码用 settings.XXX 访问。 */
-export const settings = { ...env, ...config };
+export const settings = {
+  ...env,
+  ...config,
+  /** SERPER_API_KEY 拆成数组（支持逗号分隔多密钥）。 */
+  SERPER_API_KEYS: env.SERPER_API_KEY.split(',').map((k) => k.trim()).filter(Boolean),
+};

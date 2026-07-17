@@ -38,7 +38,7 @@ describe('new classification prompt contract', () => {
     expect(providerConcurrency('deepseek-pro', defaults)).toBe(500);
     expect(providerConcurrency('glm-5.2', { ...defaults, glmConcurrency: 3 })).toBe(3);
     expect(providerConcurrency('deepseek-pro', { ...defaults, deepseekConcurrency: 120 })).toBe(120);
-    expect(providerConcurrency('qwen4b', defaults)).toBe(8);
+    expect(providerConcurrency('qwen4b', defaults)).toBe(32);
     expect(providerConcurrency('qwen4b', { ...defaults, concurrency: 4 })).toBe(4);
   });
 });

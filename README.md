@@ -155,6 +155,48 @@ accelerate launch training/train.py --config training/config.example.json
 
 支持 bge-m3、Qwen3-Embedding-4B 和 Qwen3-Embedding-8B，以及 frozen、LoRA、full 三种模式。
 
+### 7. 聚焦爬虫 + 四线闭环流水线（外链扩展）
+
+在种子基础上自动向外扩展、边抓边分类、发现新资产/跳板并回灌队列，形成闭环：
+
+```text
+focus-crawl（抓取+分类+外链打分入队）
+   → extract（flash 抽取实体/资产 + 产出 related_urls / 新实体关键词）
+   → search-expand（Serper 按关键词搜索，结果入候选）
+   → score-candidates（候选打分，达标入 frontier）→ 回到 focus-crawl
+```
+
+一键编排（四线，两种模式）：
+
+```bash
+# 并行模式（默认，config.PIPELINE.PARALLEL=true）：crawl 常驻产出，
+# extract/search-expand/score-candidates 以 watch 常驻消费，同时跑，吞吐最高。
+npm run pipeline -- --seeds data/seed-focus.txt --db data/run.db --out data/run --budget 20
+
+npm run pipeline -- --serial   # 串行模式：四线按轮轮转（调试/低资源用）
+```
+
+- **预算与断点续跑**：`--budget <USD>` 设定 DeepSeek 花费上限，跨轮次累计写入同一 SQLite 账本，达预算优雅收尾；中断后**同命令重跑即断点续跑**（frontier / 队列 / 花费账本都在同一 db），预算接着累计。
+- **常驻并行**：并行模式下 crawl 单次常驻，BGE-M3 / 分类器只加载一次（免分段重载开销）；frontier 暂空时等下游回灌，全链无活或预算耗尽才收工。
+- 单独跑某一线：`npm run focus-crawl` / `npm run extract` / `npm run search-expand` / `npm run score-candidates`（均支持 `--watch` 常驻）。
+
+调优参数集中在 `src/config.ts`：
+
+```ts
+CONCURRENCY: 120,        // 静态抓取并发（网络等待为主，上限看代理出口带宽）
+RENDER_CONCURRENCY: 20,  // Playwright 渲染并发
+LLM_CONCURRENCY: 400,    // DeepSeek 抽取并发（429 自动退避）
+LABEL_CONCURRENCY: { qwen4b: 32 },  // 分类并发（Triton 动态 batching 下攒 batch）
+PIPELINE: { PARALLEL, CRAWL_PAGES_PER_ROUND, EXTRACT_BATCH, SEARCH_BATCH, ... },
+FRONTIER: {
+  PER_DOMAIN_CONCURRENCY: 2,     // 同域在飞请求上限（礼貌抓取，防 429/封禁）
+  DEQUEUE_DOMAIN_SPREAD: true,   // 出队域名分散：同批先取不同域，避免并发堆在同域闸门前排队
+  ...                            // 融合打分权重、深度/饱和惩罚、枢纽域、相关度门槛等
+},
+```
+
+**Serper 多密钥**：`SERPER_API_KEY` 支持逗号分隔多个密钥，随机轮询（总并发 = 单 key 并发 × key 数），某 key 额度用尽自动摘除、剩余 key 继续。关键词按 `keyword_norm` 去重，搜过标 done 不再重复搜。
+
 ## Docker 内验证
 
 ```bash

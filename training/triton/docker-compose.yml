@@ -9,18 +9,26 @@ services:
     restart: unless-stopped
     shm_size: 1g
     ports:
-      # 只绑本机回环：Triton HTTP 推理端口（Node 侧 QWEN_CLASSIFIER_URL 指向它）。
-      - "127.0.0.1:8000:8000"
+      # 宿主机 8000 已被 llamafactory 占用，改绑本机回环 8003。
+      - "127.0.0.1:8003:8000"
       # Prometheus 指标（可选）。
-      - "127.0.0.1:8002:8002"
+      - "127.0.0.1:8004:8002"
     volumes:
       - /data/datasearch-models:/data/datasearch-models:ro
     environment:
       QWEN_RUN_DIR: /data/datasearch-models/qwen4b-lora-v1-merged
+    networks:
+      - datasearch
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              device_ids: ["6"]
               capabilities: [gpu]
+
+networks:
+  # 复用 data-search-docker 的网络，datasearch-dev 容器内可用 qwen4b-triton:8000 访问。
+  datasearch:
+    name: data-search-docker_default
+    external: true

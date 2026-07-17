@@ -54,11 +54,21 @@ export function parseSerperResponse(j: SerperResponse): { hits: Hit[]; organicCo
   return { hits, organicCount: organic.length };
 }
 
+/** 额度用尽类错误（Not enough credits）判定。 */
+function isOutOfCredits(status: number, body: string): boolean {
+  return status === 400 && /not enough credits/i.test(body);
+}
+
 /** Serper = Google 搜索结果 API。POST https://google.serper.dev/search
  *  除 organic(自然结果) 外，额外提取 knowledgeGraph(权威官网 URL) 和 peopleAlsoAsk(相关问答的链接)，
  *  两者与 organic 在同一响应里返回，不额外耗 credits。 */
 export class SerperSearch implements Retriever {
-  private limit = pLimit(settings.SERPER_CONCURRENCY > 0 ? settings.SERPER_CONCURRENCY : 3);
+  // 多密钥随机轮询：每请求随机挑一个活 key，总并发 = 单 key 并发 × 活 key 数；
+  // 某 key 报额度不足即摘除，剩余 key 继续（全部耗尽才报错）。
+  private keys: string[] = [...settings.SERPER_API_KEYS];
+  private limit = pLimit(
+    (settings.SERPER_CONCURRENCY > 0 ? settings.SERPER_CONCURRENCY : 3) * Math.max(1, this.keys.length),
+  );
 
   async search(query: string, opts?: SearchOptions): Promise<Hit[]> {
     const pages = Math.max(1, opts?.pages ?? settings.SERPER_PAGES);
@@ -66,26 +76,37 @@ export class SerperSearch implements Retriever {
     const hl = opts?.hl ?? 'en';
     const all: Hit[] = [];
     for (let p = 1; p <= pages; p++) {
-      const { hits, organicCount } = await this.limit(async () => {
-        const res = await fetch('https://google.serper.dev/search', {
-          method: 'POST',
-          signal: AbortSignal.timeout(30_000),
-          headers: {
-            'X-API-KEY': settings.SERPER_API_KEY,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ q: query, num: 100, page: p, gl, hl }),
-        });
-        if (!res.ok) {
-          const body = await res.text();
-          throw new Error(`Serper HTTP ${res.status}: ${body.slice(0, 200)}`);
-        }
-        const j = (await res.json()) as SerperResponse;
-        return parseSerperResponse(j);
-      });
+      const { hits, organicCount } = await this.limit(() => this.searchPage(query, p, gl, hl));
       all.push(...hits);
       if (organicCount < 100) break; // organic 不足 100 → 没有更多结果，提前停
     }
     return all;
+  }
+
+  private async searchPage(query: string, page: number, gl: string, hl: string): Promise<{ hits: Hit[]; organicCount: number }> {
+    for (;;) {
+      if (!this.keys.length) throw new Error('Serper 所有密钥额度均已用尽');
+      const key = this.keys[Math.floor(Math.random() * this.keys.length)];
+      const res = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        signal: AbortSignal.timeout(30_000),
+        headers: {
+          'X-API-KEY': key,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ q: query, num: 100, page, gl, hl }),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        if (isOutOfCredits(res.status, body)) {
+          this.keys = this.keys.filter((k) => k !== key);
+          console.error(`Serper 密钥 …${key.slice(-6)} 额度用尽，摘除（剩 ${this.keys.length} 个）`);
+          continue; // 换下一个 key 重试同一请求
+        }
+        throw new Error(`Serper HTTP ${res.status}: ${body.slice(0, 200)}`);
+      }
+      const j = (await res.json()) as SerperResponse;
+      return parseSerperResponse(j);
+    }
   }
 }

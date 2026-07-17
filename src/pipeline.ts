@@ -14,8 +14,11 @@ import { isLabelProvider, type LabelProvider } from './llm.js';
 import { sleep } from './worker-loop.js';
 
 /* ============================================================
- * 四线闭环一键编排：focus-crawl → extract → search-expand →
- * score-candidates 轮转，直到 DeepSeek 预算花完或全链无活可干。
+ * 四线闭环一键编排，两种模式（config.PIPELINE.PARALLEL / --parallel / --serial）：
+ * - 串行：focus-crawl → extract → search-expand → score-candidates 按轮轮转；
+ * - 并行（默认）：crawl 常驻产出，extract / search-expand / score-candidates
+ *   以 watch 常驻消费同时跑，抓取与 flash 抽取完全重叠，吞吐更高。
+ * 直到 DeepSeek 预算花完或全链无活可干。
  * 所有状态（frontier / 队列 / 花费账本）都在同一 SQLite，
  * 任意时刻中断后同命令重跑即断点续跑、预算接着累计。
  * ============================================================ */
@@ -35,12 +38,16 @@ export interface PipelineArgs {
   searchLimit: number;
   /** 最多跑多少轮；0=不限。 */
   maxRounds: number;
+  /** true=四线并行（crawl 常驻 + 下游 watch 消费）；false=按轮串行。 */
+  parallel: boolean;
 }
 
 interface QueueStats {
   frontierQueued: number;
   keywordsPending: number;
   candidatesPending: number;
+  /** 已抓未抽的 keep 页数（extract 的待办）。 */
+  extractPending: number;
 }
 
 function queueStats(dbPath: string): QueueStats {
@@ -51,9 +58,87 @@ function queueStats(dbPath: string): QueueStats {
     frontierQueued: one(`SELECT COUNT(*) AS n FROM crawl_frontier WHERE status = 'queued'`),
     keywordsPending: one(`SELECT COUNT(*) AS n FROM search_keywords WHERE status = 'pending'`),
     candidatesPending: one(`SELECT COUNT(*) AS n FROM url_candidates WHERE status = 'pending'`),
+    extractPending: one(
+      `SELECT COUNT(*) AS n FROM pages p
+       JOIN v_keep_pages k ON k.url_hash = p.url_hash
+       LEFT JOIN page_extractions e ON e.url_hash = p.url_hash
+       WHERE p.status = 'ok' AND e.url_hash IS NULL`,
+    ),
   };
   db.close();
   return s;
+}
+
+/** 并行模式：crawl 常驻产出，三个下游 worker 以 watch 常驻消费，同进程同时跑。 */
+async function runParallelPipeline(
+  args: PipelineArgs,
+  ledger: BudgetLedger,
+  crawlArgs: FocusCrawlArgs,
+): Promise<void> {
+  const P = settings.PIPELINE;
+  // 收尾信号：crawl 结束且下游队列排空后置 true，三个 watch 循环优雅退出。
+  let draining = false;
+  const stop = (): boolean => draining;
+
+  // 线1 抓取：单次常驻（BGE/分类器只加载一次）；frontier 暂空时若下游还有待办
+  // （会回灌 frontier）则原地等待，全链无活或预算花完才收工。
+  // moreWork 查询做节流缓存：120 个 worker 共享一次 queueStats，不打爆 SQLite。
+  let moreWorkCache = { at: 0, val: false };
+  const moreWork = (): boolean => {
+    if (Date.now() - moreWorkCache.at > P.DRAIN_CHECK_MS) {
+      const s = queueStats(args.db);
+      moreWorkCache = { at: Date.now(), val: s.keywordsPending > 0 || s.candidatesPending > 0 || s.extractPending > 0 };
+    }
+    return moreWorkCache.val;
+  };
+  const crawlTask = runFocusCrawl({
+    ...crawlArgs,
+    maxPages: args.maxRounds > 0 ? args.crawlPages * args.maxRounds : Number.MAX_SAFE_INTEGER,
+    moreWork,
+  });
+
+  // 线2/3/4：watch 常驻消费，直到收尾信号或（extract）预算花完。
+  const extractTask = runExtract({
+    db: args.db,
+    limit: args.extractLimit,
+    concurrency: settings.LLM_CONCURRENCY,
+    feedback: true,
+    watch: true,
+    intervalMs: P.WATCH_INTERVAL_MS,
+    budgetUsd: args.budgetUsd,
+    stop,
+  });
+  const searchTask = settings.SERPER_API_KEY
+    ? runSearchExpand({
+        db: args.db,
+        limit: args.searchLimit,
+        pages: settings.SERPER_PAGES,
+        watch: true,
+        intervalMs: P.WATCH_INTERVAL_MS,
+        stop,
+      })
+    : Promise.resolve(null);
+  const scoreTask = runScoreCandidates({
+    db: args.db,
+    limit: 200,
+    threshold: settings.FRONTIER.ENQUEUE_THRESHOLD,
+    watch: true,
+    intervalMs: P.SCORE_INTERVAL_MS,
+    stop,
+  });
+
+  // crawl 收尾后等下游队列排空（或预算花完）再发停止信号。
+  await crawlTask;
+  for (;;) {
+    const s = queueStats(args.db);
+    if (ledger.exceeded() || (s.keywordsPending === 0 && s.candidatesPending === 0 && s.extractPending === 0)) break;
+    console.log(
+      pc.dim(`…等下游排空：待抽 ${s.extractPending} | 待搜 ${s.keywordsPending} | 待打分 ${s.candidatesPending}`),
+    );
+    await sleep(P.DRAIN_CHECK_MS);
+  }
+  draining = true;
+  await Promise.all([extractTask, searchTask, scoreTask]);
 }
 
 export async function runPipeline(args: PipelineArgs): Promise<void> {
@@ -61,7 +146,7 @@ export async function runPipeline(args: PipelineArgs): Promise<void> {
   applySchema(db);
   const ledger = new BudgetLedger(db, args.budgetUsd);
 
-  console.log(pc.bold(`\n=== pipeline（四线闭环编排）===`));
+  console.log(pc.bold(`\n=== pipeline（四线闭环编排，${args.parallel ? '并行' : '串行'}）===`));
   console.log(
     `db ${args.db} | 每轮抓 ${args.crawlPages} 页 / 抽 ${args.extractLimit} 页 / 搜 ${args.searchLimit} 词 | ${ledger.describe()}`,
   );
@@ -79,6 +164,13 @@ export async function runPipeline(args: PipelineArgs): Promise<void> {
     outDir: args.outDir,
     budgetUsd: args.budgetUsd,
   };
+
+  if (args.parallel) {
+    await runParallelPipeline(args, ledger, crawlArgs);
+    console.log(pc.bold(`\n=== pipeline 结束 | ${ledger.describe()} ===`));
+    db.close();
+    return;
+  }
 
   for (let round = 1; args.maxRounds === 0 || round <= args.maxRounds; round++) {
     if (ledger.exceeded()) {
@@ -148,10 +240,11 @@ export function parsePipelineArgs(argv: string[]): PipelineArgs {
     outDir: 'data/focus',
     provider: 'qwen4b',
     budgetUsd: 0,
-    crawlPages: 100,
-    extractLimit: 100,
-    searchLimit: 20,
+    crawlPages: settings.PIPELINE.CRAWL_PAGES_PER_ROUND,
+    extractLimit: settings.PIPELINE.EXTRACT_BATCH,
+    searchLimit: settings.PIPELINE.SEARCH_BATCH,
     maxRounds: 0,
+    parallel: settings.PIPELINE.PARALLEL,
   };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -163,6 +256,8 @@ export function parsePipelineArgs(argv: string[]): PipelineArgs {
     else if (t === '--extract-limit') a.extractLimit = parseNonNegInt(argv[++i], '--extract-limit');
     else if (t === '--search-limit') a.searchLimit = parseNonNegInt(argv[++i], '--search-limit');
     else if (t === '--max-rounds') a.maxRounds = parseNonNegInt(argv[++i], '--max-rounds');
+    else if (t === '--parallel') a.parallel = true;
+    else if (t === '--serial') a.parallel = false;
     else if (t === '--provider') {
       const v = parseRequiredString(argv[++i], '--provider');
       if (!isLabelProvider(v)) throw new ArgError(`--provider 必须是 glm-5.2、deepseek-pro 或 qwen4b，收到: ${v}`);

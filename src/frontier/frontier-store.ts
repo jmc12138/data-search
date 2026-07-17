@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { urlHash } from '../normalize.js';
+import { settings } from '../config.js';
 
 type DB = InstanceType<typeof Database>;
 type Statement = ReturnType<DB['prepare']>;
@@ -56,6 +57,7 @@ export class FrontierStore {
   private readonly resetFetchingStmt: Statement;
   private knownStmt: Statement | null = null;
   private readonly dequeuePriority: Statement;
+  private readonly dequeuePrioritySpread: Statement;
   private readonly dequeueFifo: Statement;
 
   constructor(private readonly db: DB) {
@@ -71,6 +73,18 @@ export class FrontierStore {
        WHERE url_hash IN (
          SELECT url_hash FROM crawl_frontier WHERE status = 'queued'
          ORDER BY priority DESC, depth ASC LIMIT @n)
+       RETURNING *`,
+    );
+    // 域名分散出队：先取每个域的第 1 名、再取第 2 名…（域内仍按优先级），
+    // 让同一批在飞请求落在尽量多的不同域上，避免全局并发堆在同域闸门（PER_DOMAIN_CONCURRENCY）前排队。
+    this.dequeuePrioritySpread = db.prepare(
+      `UPDATE crawl_frontier SET status = 'fetching', updated_at = @now
+       WHERE url_hash IN (
+         SELECT url_hash FROM (
+           SELECT url_hash, priority, depth,
+                  ROW_NUMBER() OVER (PARTITION BY domain ORDER BY priority DESC, depth ASC) AS dn
+           FROM crawl_frontier WHERE status = 'queued')
+         ORDER BY dn ASC, priority DESC, depth ASC LIMIT @n)
        RETURNING *`,
     );
     this.dequeueFifo = db.prepare(
@@ -132,12 +146,18 @@ export class FrontierStore {
 
   /**
    * 取 n 条 queued，原子置为 fetching 后返回。
-   * - 'priority'（默认，聚焦爬虫）：按优先级降序、深度升序；
+   * - 'priority'（默认，聚焦爬虫）：按优先级降序、深度升序；若开启
+   *   FRONTIER.DEQUEUE_DOMAIN_SPREAD 则先按域分散再按优先级（同批尽量不同域）；
    * - 'fifo'（BFS 基线，A/B 对照）：按入队时间升序（先进先出）。
    */
   dequeue(n: number, order: 'priority' | 'fifo' = 'priority'): FrontierRow[] {
     const now = new Date().toISOString();
-    const stmt = order === 'fifo' ? this.dequeueFifo : this.dequeuePriority;
+    const stmt =
+      order === 'fifo'
+        ? this.dequeueFifo
+        : settings.FRONTIER.DEQUEUE_DOMAIN_SPREAD
+          ? this.dequeuePrioritySpread
+          : this.dequeuePriority;
     const rows = stmt.all({ now, n }) as FrontierRow[];
     // RETURNING 的行序不保证与子查询排序一致，按出队序重排。
     return order === 'fifo'
