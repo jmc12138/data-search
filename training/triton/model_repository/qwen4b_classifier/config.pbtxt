@@ -22,8 +22,14 @@ output [
 ]
 
 dynamic_batching {
-  # 最多等 20ms 攒 batch；单请求延迟略增，换整体吞吐。
-  max_queue_delay_microseconds: 20000
+  # 最多等 200ms 攒 batch；单请求延迟略增，换整体吞吐。
+  max_queue_delay_microseconds: 200000
+  # 队列有界 + 排队超时拒绝：客户端断连/超时后请求不再无限积压（防雪崩挂死）。
+  default_queue_policy {
+    timeout_action: REJECT
+    default_timeout_microseconds: 30000000
+    max_queue_size: 256
+  }
 }
 
 instance_group [

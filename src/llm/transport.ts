@@ -5,6 +5,8 @@ import {
   setGlobalDispatcher,
 } from 'undici';
 import pRetry, { AbortError } from 'p-retry';
+import { resolve4 } from 'node:dns';
+import type { LookupFunction } from 'node:net';
 import { settings } from '../config.js';
 
 export interface ChatMsg {
@@ -34,8 +36,30 @@ export function initProxy(): void {
   proxyReady = true;
 }
 
+/**
+ * 用 c-ares（resolve4，UDP 直查 DNS）代替 getaddrinfo 做域名解析：
+ * proxychains 的 proxy_dns 会劫持 getaddrinfo 返回假 IP 强制进代理；
+ * 解出真实 IP 后，命中 proxychains localnet（PROXYCHAINS_DIRECT_HOSTS）的直连。
+ * 首次解析结果永久缓存，与启动时写进 localnet 的 IP 保持一致。
+ */
+const dnsCache = new Map<string, string>();
+const caresLookup: LookupFunction = (hostname, options, callback) => {
+  const done = (ip: string) => {
+    if (options.all) callback(null, [{ address: ip, family: 4 }]);
+    else callback(null, ip, 4);
+  };
+  const cached = dnsCache.get(hostname);
+  if (cached) return done(cached);
+  resolve4(hostname, (err, addrs) => {
+    if (err || !addrs?.length) return callback(err ?? new Error(`resolve4 无结果: ${hostname}`), '', 4);
+    dnsCache.set(hostname, addrs[0]);
+    done(addrs[0]);
+  });
+};
+
 export const labelDispatcher = new Agent({
-  connections: 6,
+  connections: settings.LLM_HTTP_CONNECTIONS,
+  connect: { lookup: caresLookup },
   connectTimeout: 30_000,
   keepAliveTimeout: 60_000,
   keepAliveMaxTimeout: 300_000,

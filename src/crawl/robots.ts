@@ -1,6 +1,6 @@
 import robotsParserImport from 'robots-parser';
 import { fetch as undiciFetch } from 'undici';
-import { initProxy } from '../llm/transport.js';
+import { crawlDispatcher } from '../fetcher/proxy.js';
 
 /** robots-parser 是 CJS，其 .d.ts 的 export default 在 NodeNext 下不被 tsc 视为可调用，显式收窄类型。 */
 interface RobotChecker {
@@ -19,9 +19,8 @@ export interface RobotsFetch {
 type Fetcher = (robotsUrl: string) => Promise<RobotsFetch>;
 
 async function defaultFetcher(robotsUrl: string): Promise<RobotsFetch> {
-  initProxy();
   try {
-    const res = await undiciFetch(robotsUrl, { signal: AbortSignal.timeout(8000) });
+    const res = await undiciFetch(robotsUrl, { dispatcher: crawlDispatcher(), signal: AbortSignal.timeout(8000) });
     if (res.status >= 400) return { status: res.status, body: null };
     return { status: res.status, body: await res.text() };
   } catch {

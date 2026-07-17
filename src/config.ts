@@ -28,10 +28,11 @@ const EnvSchema = z.object({
     .string()
     .default('false')
     .transform((v) => !['', '0', 'false', 'no', 'off'].includes(v.trim().toLowerCase())),
-  // 抓网页时是否通过 proxychains 重启 CLI（true/false）；容器内直连环境设 false 即可关闭。
+  // 抓网页时是否通过 proxychains 重启 CLI（true/false）。已被 CRAWL_PROXY（请求级 socks 代理，
+  // 只抓取走代理，LLM/Serper/Triton 直连）取代，默认关；保留作回退开关。
   CRAWL_USE_PROXYCHAINS: z
     .string()
-    .default('true')
+    .default('false')
     .transform((v) => !['0', 'false', 'no', 'off'].includes(v.trim().toLowerCase())),
 });
 const env = EnvSchema.parse(process.env);
@@ -51,7 +52,7 @@ export const config = {
   // 也是分类服务实际加载的权重目录。换模型版本改这里（并让服务加载对应权重）。
   QWEN_MODEL_PATH: '/data/datasearch-models/qwen4b-lora-v1-merged',
   QWEN_REQUEST_TIMEOUT_MS: 30_000, // 分类服务单请求超时
-  FOCUS_ROW_TIMEOUT_MS: 120_000, // focus-crawl 单页全流程（抓取+分类+展开）硬超时，超时标 skipped 释放 worker
+  FOCUS_ROW_TIMEOUT_MS: 30_000, // focus-crawl 单页全流程（抓取+分类+展开）硬超时，超时标 skipped 释放 worker
   FOCUS_FETCH_TIMEOUT_MS: 20_000, // 抓取阶段独立硬超时（在域闸内计时，不含排队等待）；卡死的 DNS/TLS 快速失败
 
   LABEL_CONCURRENCY: {
@@ -65,7 +66,7 @@ export const config = {
   SERPER_PAGES: 1, // 每个关键词取几页（1 页 ~10 条，每页 1 credit）
 
   // ---- 抓取 ----
-  CONCURRENCY: 120, // 静态抓取并发（fetchPage，HTTP 轻，网络等待为主不吃核；实际上限看代理出口带宽）
+  CONCURRENCY: 100, // 静态抓取并发（fetchPage，HTTP 轻，网络等待为主不吃核；实际上限看代理出口带宽）
   RENDER_CONCURRENCY: 20, // JS 渲染并发（Playwright，每页~50-100MB；服务器内存 500G 余量大，20 约占 1-2G）
   REQUEST_TIMEOUT: 8, // fetch 整体超时（秒）；连不上的页快速失败
   HTTP_RETRIES: 1, // fetch 失败重试次数（连接超时/5xx/429）；0=不重试
@@ -75,15 +76,26 @@ export const config = {
   RENDER_NETWORKIDLE_MS: 8000, // 等网络静默上限（ms），独立于 goto 超时
   PAGE_TTL_HOURS: 168, // 去重 TTL：已抓页(ok)在此时间内跳过（断点续跑/去重用）
 
-  // ---- proxychains 抓取代理（开关在 EnvSchema 的 CRAWL_USE_PROXYCHAINS，可用 env 覆盖）----
+  // ---- 抓取代理（请求级 socks5，仅页面抓取/渲染/robots 走代理；LLM/Serper/Triton 直连）----
+  CRAWL_PROXY: {
+    ENABLED: true,
+    HOST: 'host.docker.internal',
+    PORT: 29999, // socks5 出口（与原 proxychains 同一个）
+  },
+
+  // ---- proxychains 抓取代理（旧方案，默认关；开关在 EnvSchema 的 CRAWL_USE_PROXYCHAINS）----
   PROXYCHAINS_BIN: '/usr/bin/proxychains4',
   PROXYCHAINS_CONFIG_FILE: 'data/proxychains.conf',
   PROXYCHAINS_PROXY_TYPE: 'socks5',
   PROXYCHAINS_PROXY_HOST: 'host.docker.internal',
   PROXYCHAINS_PROXY_PORT: 29999,
+  // 直连域名（不走 proxychains 代理）：启动时解析成 IP 写入 localnet 排除；
+  // 配合 llm/transport.ts 的 c-ares 真实 IP 直连（绕开 proxy_dns 假 IP）。
+  PROXYCHAINS_DIRECT_HOSTS: ['api.deepseek.com'],
 
   // ---- LLM ----
   LLM_CONCURRENCY: 400, // DeepSeek LLM 并发（账户允许 400；429 自动退避）
+  LLM_HTTP_CONNECTIONS: 512, // LLM HTTP 连接池上限（需 ≥ LLM_CONCURRENCY，否则并发在连接池排队）
 
   // ---- pipeline 编排（npm run pipeline；命令行参数可覆盖）----
   PIPELINE: {

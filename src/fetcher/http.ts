@@ -1,5 +1,7 @@
 import { settings } from '../config.js';
 import pRetry from 'p-retry';
+import { fetch as undiciFetch } from 'undici';
+import { crawlDispatcher } from './proxy.js';
 
 export const USER_AGENT =
   'Mozilla/5.0 (compatible; DataSearchBot/0.1; +research; TypeScript/Node)';
@@ -70,7 +72,8 @@ export async function httpGet(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const res = await fetch(url, {
+        const res = (await undiciFetch(url, {
+          dispatcher: crawlDispatcher(),
           redirect: 'follow',
           signal: controller.signal,
           headers: {
@@ -78,7 +81,7 @@ export async function httpGet(
             Accept: 'text/html,application/xhtml+xml,application/xml,application/pdf,*/*;q=0.8',
             'Accept-Language': 'en,zh-CN;q=0.9',
           },
-        });
+        })) as unknown as Response; // undici Response 与全局 Response 结构兼容（body/headers/arrayBuffer）
         // 5xx 与 429(限流) 重试；其余 4xx 直接返回不重试
         if (res.status >= 500 || res.status === 429) {
           await res.body?.cancel().catch(() => {});

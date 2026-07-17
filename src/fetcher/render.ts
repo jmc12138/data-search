@@ -1,6 +1,7 @@
 import { chromium, type Browser } from 'playwright';
 import { extract } from './extract.js';
 import { USER_AGENT } from './http.js';
+import { crawlProxyServer } from './proxy.js';
 import { contentHash } from '../normalize.js';
 import { settings } from '../config.js';
 import type { Page } from '../models.js';
@@ -8,7 +9,10 @@ import type { Page } from '../models.js';
 let _browser: Browser | null = null;
 
 async function browser(): Promise<Browser> {
-  if (!_browser) _browser = await chromium.launch({ headless: true });
+  if (!_browser) {
+    const server = crawlProxyServer();
+    _browser = await chromium.launch({ headless: true, proxy: server ? { server } : undefined });
+  }
   return _browser;
 }
 

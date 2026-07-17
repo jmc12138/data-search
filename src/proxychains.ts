@@ -26,7 +26,7 @@ export function crawlProxychainsConfig(): ProxychainsConfig {
   };
 }
 
-export function proxychainsFileContent(cfg: ProxychainsConfig): string {
+export function proxychainsFileContent(cfg: ProxychainsConfig, directIps: string[] = []): string {
   return [
     'strict_chain',
     'proxy_dns',
@@ -36,11 +36,26 @@ export function proxychainsFileContent(cfg: ProxychainsConfig): string {
     'localnet 10.0.0.0/255.0.0.0',
     'localnet 172.16.0.0/255.240.0.0',
     'localnet 192.168.0.0/255.255.0.0',
+    // 直连域名的当前 IP（PROXYCHAINS_DIRECT_HOSTS）：连这些 IP 不进代理。
+    ...directIps.map((ip) => `localnet ${ip}/255.255.255.255`),
     '',
     '[ProxyList]',
     `${cfg.proxyType} ${cfg.proxyHost} ${cfg.proxyPort}`,
     '',
   ].join('\n');
+}
+
+/** 用 getent 把直连域名解析成 IPv4 列表（启动时、尚未进 proxychains，getaddrinfo 未被劫持）。 */
+export function resolveDirectHostIps(hosts: readonly string[]): string[] {
+  const ips: string[] = [];
+  for (const host of hosts) {
+    const result = spawnSync('getent', ['ahostsv4', host], { encoding: 'utf8' });
+    for (const line of (result.stdout ?? '').split('\n')) {
+      const ip = line.trim().split(/\s+/)[0];
+      if (ip && isIP(ip) && !ips.includes(ip)) ips.push(ip);
+    }
+  }
+  return ips;
 }
 
 export function ensureProxychainsFile(cfg: ProxychainsConfig): string {
@@ -55,7 +70,8 @@ export function ensureProxychainsFile(cfg: ProxychainsConfig): string {
     proxyHost = resolved;
   }
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, proxychainsFileContent({ ...cfg, proxyHost }), 'utf8');
+  const directIps = resolveDirectHostIps(settings.PROXYCHAINS_DIRECT_HOSTS);
+  writeFileSync(path, proxychainsFileContent({ ...cfg, proxyHost }, directIps), 'utf8');
   return path;
 }
 
