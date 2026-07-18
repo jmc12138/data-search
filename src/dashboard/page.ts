@@ -176,7 +176,7 @@ export const DASHBOARD_HTML = `<!doctype html>
       <span class="pager"><button class="pg-btn" id="pg-sw-prev" onclick="pageMove('sw',-1)">‹ 上一页</button><span id="pg-sw"></span><button class="pg-btn" id="pg-sw-next" onclick="pageMove('sw',1)">下一页 ›</button></span>
       <a class="dl" href="/api/export?type=software">⬇ 下载 CSV（全部软件）</a></div>
     <div class="tbl-wrap"><table id="sw"><thead><tr>
-      <th>软件</th><th>类别</th><th>vendor/org</th><th>语言</th><th>license</th><th>仓库</th><th>主页</th><th>提及</th><th>实例</th><th>复核</th>
+      <th>软件</th><th>类别</th><th>vendor/org</th><th>语言</th><th>仓库</th><th>主页</th><th>提及</th><th>实例</th>
     </tr></thead><tbody></tbody></table></div>
   </div>
 
@@ -502,7 +502,9 @@ async function loadPage(id){
   const rows=r.rows||[];
   if(id==='sw'){
     rows.forEach(x=>{ghMap[x.canonical]=x.summary||null;});
-    fill('sw',rows.map(x=>{const g=x.summary;const mk=(g&&g.status==='ok')?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${esc(x.lang||'')||dash}</td><td>\${esc(x.license||'')||dash}</td><td>\${link(x.repoUrl)}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td><td>\${x.needsReview?'<span class="badge b-warn">待复核</span>':dash}</td></tr>\`}),10);
+    fill('sw',rows.map(x=>{const g=x.summary,ok=(g&&g.status==='ok');const mk=ok?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
+      const vendor=(ok&&g.vendor)||x.vendor, lang=(ok&&g.language)||x.lang, repo=(ok&&g.repoUrl)||x.repoUrl, home=(ok&&g.homepage)||x.homepage, cat=(ok&&g.category)||x.category;
+      return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(cat||'其他')}</span></td><td>\${esc(vendor||'')||dash}</td><td>\${esc(lang||'')||dash}</td><td>\${link(repo)}</td><td>\${link(home)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td></tr>\`}),8);
     bindRowInteract('sw'); reapplyDetails('sw',expandedSw);
   }else{
     rows.forEach(x=>{protoMap[x.canonical]=x.summary||null;});
