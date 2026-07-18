@@ -123,7 +123,8 @@ export const DASHBOARD_HTML = `<!doctype html>
   /* 内嵌摘要：展开行 + 卡片 */
   tr[data-canon]{cursor:pointer}
   tr.detail-row td{background:#0a0e16 !important;white-space:normal;max-width:none;padding:12px 16px}
-  tr.detail-row td>*{animation:dfade .18s ease}
+  /* dwrap 用 contain:inline-size 让展开行内容不参与列宽计算，展开/收起时列位置不动 */
+  tr.detail-row td .dwrap{contain:inline-size;animation:dfade .18s ease}
   @keyframes dfade{from{opacity:0}to{opacity:1}}
   .tri{display:inline-block;transition:transform .18s ease}
   tr.open .tri{transform:rotate(90deg)}
@@ -666,11 +667,11 @@ function insertDetail(tableId,tr,canon){
   const cols=tr.children.length;
   const dr=document.createElement('tr'); dr.className='detail-row'; dr.dataset.for=canon;
   const cached=canon in detailMaps[tableId];
-  dr.innerHTML='<td colspan="'+cols+'">'+(cached?detailHtml[tableId](canon):'<span class="muted">加载中…</span>')+'</td>';
+  dr.innerHTML='<td colspan="'+cols+'"><div class="dwrap">'+(cached?detailHtml[tableId](canon):'<span class="muted">加载中…</span>')+'</div></td>';
   tr.after(dr);
   if(!cached){
     detailFetch[tableId](canon).then(()=>{
-      if(dr.isConnected) dr.innerHTML='<td colspan="'+cols+'">'+detailHtml[tableId](canon)+'</td>';
+      if(dr.isConnected) dr.innerHTML='<td colspan="'+cols+'"><div class="dwrap">'+detailHtml[tableId](canon)+'</div></td>';
     });
   }
 }
