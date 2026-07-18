@@ -123,6 +123,10 @@ export const DASHBOARD_HTML = `<!doctype html>
   /* 内嵌摘要：展开行 + 卡片 */
   tr[data-canon]{cursor:pointer}
   tr.detail-row td{background:#0a0e16 !important;white-space:normal;max-width:none;padding:12px 16px}
+  tr.detail-row td>*{animation:dfade .18s ease}
+  @keyframes dfade{from{opacity:0}to{opacity:1}}
+  .tri{display:inline-block;transition:transform .18s ease}
+  tr.open .tri{transform:rotate(90deg)}
   .gh-one{margin-bottom:6px;color:var(--fg)}
   .gh-sum{line-height:1.7;color:var(--fg)}
   .gh-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
@@ -507,11 +511,11 @@ async function loadPage(id){
     rows.forEach(x=>{ghMap[x.canonical]=x.summary||null;});
     // 行内字段（仓库/主页/vendor/语言/类别）已由后端合并（摘要优先、实体兜底），与详情卡片同源，前端直接展示。
     fill('sw',rows.map(x=>{const mk=x.hasSummary?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
-      return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${esc(x.lang||'')||dash}</td><td>\${link(x.repoUrl)}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td></tr>\`}),8);
+      return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted tri">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${esc(x.lang||'')||dash}</td><td>\${link(x.repoUrl)}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td></tr>\`}),8);
     bindRowInteract('sw'); reapplyDetails('sw',expandedSw);
   }else{
     rows.forEach(x=>{protoMap[x.canonical]=x.summary||null;});
-    fill('pr',rows.map(x=>{const s=x.summary;const mk=(s&&s.status==='ok')?'<span class="badge b-good">有摘要</span>':dash;return \`<tr data-canon="\${esc(x.canonical)}"><td><span class="muted">▸</span> <b>\${esc(x.canonical)}</b></td><td><span class="badge b-purple">\${esc(x.category||'其他')}</span></td><td>\${num(x.mentionCount)}</td><td>\${mk}</td></tr>\`}),4);
+    fill('pr',rows.map(x=>{const s=x.summary;const mk=(s&&s.status==='ok')?'<span class="badge b-good">有摘要</span>':dash;return \`<tr data-canon="\${esc(x.canonical)}"><td><span class="muted tri">▸</span> <b>\${esc(x.canonical)}</b></td><td><span class="badge b-purple">\${esc(x.category||'其他')}</span></td><td>\${num(x.mentionCount)}</td><td>\${mk}</td></tr>\`}),4);
     bindRowInteract('pr'); reapplyDetails('pr',expandedPr);
   }
   const pages=Math.max(1,Math.ceil(p.total/p.limit)), cur=Math.min(pages,Math.floor(p.offset/p.limit)+1);
@@ -657,6 +661,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeCard();});
 
 // 单击展开 / 双击卡片（事件委托，兼容 5s 重绘）
 function insertDetail(tableId,tr,canon){
+  tr.classList.add('open'); // 展开时小三角转为向下
   if(tr.nextElementSibling&&tr.nextElementSibling.classList.contains('detail-row'))return;
   const cols=tr.children.length;
   const dr=document.createElement('tr'); dr.className='detail-row'; dr.dataset.for=canon;
@@ -673,7 +678,7 @@ function toggleDetail(tableId,tr){
   const canon=tr.dataset.canon; if(!canon)return;
   const set=expandedSets[tableId];
   const nx=tr.nextElementSibling;
-  if(nx&&nx.classList.contains('detail-row')){ nx.remove(); set.delete(canon); return; }
+  if(nx&&nx.classList.contains('detail-row')){ nx.remove(); set.delete(canon); tr.classList.remove('open'); return; }
   set.add(canon); insertDetail(tableId,tr,canon);
 }
 function reapplyDetails(tableId,set){
@@ -745,7 +750,7 @@ async function tick(){
   fill('ag',s.aggregatorList.map(x=>{
     let ls='';try{ls=(JSON.parse(x.listsSoftware||'[]')||[]).join(', ')}catch{ls=x.listsSoftware||''}
     const mk=x.hasSummary?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
-    return \`<tr data-canon="\${esc(x.url||'')}"><td><span class="muted">▸</span> <b>\${esc(x.domain||'')||dash}</b>\${mk}</td><td><span class="badge b-pink">\${esc(x.aggType||'?')}</span></td><td>\${num(x.listedCount)}</td><td title="\${esc(ls)}">\${esc(ls)||dash}</td><td>\${link(x.url)}</td><td class="muted">\${time(x.updatedAt)}</td></tr>\`;
+    return \`<tr data-canon="\${esc(x.url||'')}"><td><span class="muted tri">▸</span> <b>\${esc(x.domain||'')||dash}</b>\${mk}</td><td><span class="badge b-pink">\${esc(x.aggType||'?')}</span></td><td>\${num(x.listedCount)}</td><td title="\${esc(ls)}">\${esc(ls)||dash}</td><td>\${link(x.url)}</td><td class="muted">\${time(x.updatedAt)}</td></tr>\`;
   }),6);
   bindRowInteract('ag'); reapplyDetails('ag',expandedAg);
 
