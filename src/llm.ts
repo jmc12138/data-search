@@ -88,6 +88,7 @@ export {
   anthropicHeaders,
   anthropicMessagesUrl,
   completeDeepseek,
+  completeDeepseekWebSearch,
   initProxy,
   sanitizeUnicode,
   type ChatMsg,

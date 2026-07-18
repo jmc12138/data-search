@@ -109,6 +109,9 @@ export const LLM_RETRY_OPTS = {
   randomize: true,
 } as const;
 
+/** Anthropic 服务端联网搜索工具（DeepSeek 兼容），由服务端执行、结果直接进上下文。 */
+export const WEB_SEARCH_TOOL = { type: 'web_search_20250305', name: 'web_search' } as const;
+
 export async function anthropicMessages(
   providerName: string,
   baseUrl: string,
@@ -117,6 +120,7 @@ export async function anthropicMessages(
   messages: ChatMsg[],
   model: string,
   maxTokens: number,
+  tools?: ReadonlyArray<Record<string, unknown>>,
 ): Promise<{ text: string; usage: ChatUsage }> {
   initProxy();
   const url = anthropicMessagesUrl(baseUrl);
@@ -129,6 +133,7 @@ export async function anthropicMessages(
       role: message.role,
       content: sanitizeUnicode(message.content),
     })),
+    ...(tools && tools.length ? { tools } : {}),
   });
   return pRetry(
     async () => {
@@ -197,5 +202,24 @@ export function completeDeepseek(
     messages,
     model,
     maxTokens,
+  );
+}
+
+/** 同 completeDeepseek，但开启服务端联网搜索（模型自行检索并进上下文，最终返回文本块）。 */
+export function completeDeepseekWebSearch(
+  model: string,
+  system: string,
+  messages: ChatMsg[],
+  maxTokens: number,
+): Promise<{ text: string; usage: ChatUsage }> {
+  return anthropicMessages(
+    'DeepSeek',
+    settings.DEEPSEEK_BASE_URL,
+    settings.DEEPSEEK_API_KEY,
+    system,
+    messages,
+    model,
+    maxTokens,
+    [WEB_SEARCH_TOOL],
   );
 }

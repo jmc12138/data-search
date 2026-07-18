@@ -1,0 +1,547 @@
+import type Database from 'better-sqlite3';
+import { completeDeepseek, completeDeepseekWebSearch, MODEL_FLASH, parseJsonLoose } from '../llm.js';
+import { stripFences } from '../classification/prompt.js';
+
+type DB = InstanceType<typeof Database>;
+
+/** 软件摘要结果（flash 从 README 或 agentic 网络搜索提炼，供进一步检索）。
+ *  字段为用户定稿模板：一句话/详述 + 结构化元数据，便于全文/向量检索与筛选。 */
+export interface GithubSummary {
+  one_liner: string; // 一句话定位（≤30 字）
+  description: string; // 详细介绍（2-4 句）
+  category: string; // sdr_rx|sdr_tx|解码器|框架|仪表盘|日志|其他
+  supported_protocols: string[]; // 涉及的协议
+  has_network_service: boolean; // 是否有网口/服务端
+  default_ports: string[]; // 默认/常见端口
+  deployment: string[]; // docker|源码|二进制…
+  tech_stack: string[]; // 语言/技术栈
+  hardware: string[]; // 依赖硬件（RTL-SDR/HackRF…）
+  license: string | null; // 许可证
+  homepage: string | null; // 主页
+  vendor_or_org: string | null; // 作者/组织
+  search_keywords: string[]; // 便于检索的关键词
+  confidence: number; // 0..1
+}
+
+/** GitHub 仓库元数据（从 API 取，比 LLM 猜更准）。 */
+export interface RepoMeta {
+  stars: number | null;
+  lastActive: string | null; // YYYY-MM
+  license: string | null;
+  homepage: string | null;
+  language: string | null;
+  repoUrl: string | null;
+}
+
+const GH_API = 'https://api.github.com';
+
+/** 串行化的最小间隔限速门（避免触发 GitHub 二级限速）。 */
+class RateGate {
+  private last = 0;
+  private chain: Promise<void> = Promise.resolve();
+  constructor(private readonly minIntervalMs: number) {}
+  wait(): Promise<void> {
+    const p = this.chain.then(async () => {
+      const delay = this.last + this.minIntervalMs - Date.now();
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+      this.last = Date.now();
+    });
+    this.chain = p.catch(() => undefined);
+    return p;
+  }
+}
+
+// GitHub 搜索接口硬限 30 次/分钟 → ~2.2s 一次；README 走 core(5000/时)，留 ~75 次/分钟余量。
+const searchGate = new RateGate(2200);
+const readmeGate = new RateGate(800);
+
+/** 简单并发池：最多 concurrency 个 worker 并行消费 items。 */
+export async function runPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
+  let idx = 0;
+  const n = Math.max(1, Math.min(concurrency, items.length));
+  const workers = Array.from({ length: n }, async () => {
+    while (idx < items.length) {
+      const cur = idx++;
+      await worker(items[cur]);
+    }
+  });
+  await Promise.all(workers);
+}
+
+function ghHeaders(): Record<string, string> {
+  const h: Record<string, string> = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'data-search-enrich',
+    'x-github-api-version': '2022-11-28',
+  };
+  const tok = process.env.GITHUB_TOKEN?.trim();
+  if (tok) h.authorization = `Bearer ${tok}`;
+  return h;
+}
+
+async function ghFetch(url: string, accept?: string): Promise<Response> {
+  const headers = ghHeaders();
+  if (accept) headers.accept = accept;
+  return fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+}
+
+/** 从 github.com URL 解析 owner/repo。 */
+export function parseGithubRepo(url: string | null | undefined): { owner: string; repo: string } | null {
+  if (!url) return null;
+  const m = url.match(/github\.com\/([^/\s]+)\/([^/\s#?]+)/i);
+  if (!m) return null;
+  return { owner: m[1], repo: m[2].replace(/\.git$/i, '') };
+}
+
+/** 用 GitHub 搜索 API 按软件名找最相关仓库（无 repo_url 时的兜底）。 */
+export async function searchRepo(name: string): Promise<{ owner: string; repo: string; url: string } | null> {
+  const q = encodeURIComponent(`${name} SDR radio in:name,description`);
+  await searchGate.wait();
+  const res = await ghFetch(`${GH_API}/search/repositories?q=${q}&sort=stars&per_page=1`);
+  if (!res.ok) return null;
+  const data = (await res.json()) as { items?: Array<{ full_name?: string; html_url?: string }> };
+  const top = data.items?.[0];
+  if (!top?.full_name || !top.html_url) return null;
+  const [owner, repo] = top.full_name.split('/');
+  return { owner, repo, url: top.html_url };
+}
+
+/** 拉取仓库 README 原文（raw）。 */
+export async function fetchReadme(owner: string, repo: string): Promise<string | null> {
+  await readmeGate.wait();
+  const res = await ghFetch(`${GH_API}/repos/${owner}/${repo}/readme`, 'application/vnd.github.raw');
+  if (!res.ok) return null;
+  const text = await res.text();
+  return text.trim() || null;
+}
+
+/** 拉取仓库元数据（stars / 最近活跃 / license / 主页 / 语言）。 */
+export async function fetchRepoMeta(owner: string, repo: string): Promise<RepoMeta | null> {
+  await readmeGate.wait();
+  const res = await ghFetch(`${GH_API}/repos/${owner}/${repo}`);
+  if (!res.ok) return null;
+  const d = (await res.json()) as {
+    stargazers_count?: number;
+    pushed_at?: string;
+    license?: { spdx_id?: string; name?: string } | null;
+    homepage?: string | null;
+    language?: string | null;
+    html_url?: string;
+  };
+  return {
+    stars: typeof d.stargazers_count === 'number' ? d.stargazers_count : null,
+    lastActive: d.pushed_at ? d.pushed_at.slice(0, 7) : null,
+    license: d.license?.spdx_id && d.license.spdx_id !== 'NOASSERTION' ? d.license.spdx_id : d.license?.name ?? null,
+    homepage: d.homepage?.trim() || null,
+    language: d.language ?? null,
+    repoUrl: d.html_url ?? null,
+  };
+}
+
+/** 定稿字段的统一 JSON 模板（README 与网络搜索共用）。 */
+const SCHEMA_BLOCK = `输出 JSON（不要解释、不要 markdown 代码块），字段：
+{
+  "one_liner": "一句话定位（≤30字，如：基于 Web 的 SDR 接收机服务端）",
+  "description": "详细介绍（2-4 句：做什么、怎么用、典型场景）",
+  "category": "sdr_rx|sdr_tx|解码器|框架|仪表盘|日志|其他 中选一个",
+  "supported_protocols": ["涉及的无线电/数据协议，如 ADS-B/FT8/DMR/APRS，没有则空数组"],
+  "has_network_service": true/false,   // 是否有可通过网络访问的服务端口(web UI/HTTP/WebSocket/TCP)，纯命令行/库为 false
+  "default_ports": ["默认/常见监听端口，如 8073，没有则空数组"],
+  "deployment": ["部署方式：docker/源码/二进制 等，未知则空数组"],
+  "tech_stack": ["语言/技术栈，如 Python/C++"],
+  "hardware": ["依赖硬件，如 RTL-SDR/HackRF，无则空数组"],
+  "license": "许可证或 null",
+  "homepage": "主页 URL 或 null",
+  "vendor_or_org": "作者/组织或 null",
+  "search_keywords": ["便于全文/向量检索的关键词，中英文皆可"],
+  "confidence": 0.0   // 你对本摘要准确度的信心 0..1
+}`;
+
+const README_SYSTEM = `你分析一个 SDR/无线电相关开源项目的 README，提炼结构化摘要。${SCHEMA_BLOCK}`;
+const PAGES_SYSTEM = `你根据一个 SDR/无线电相关软件在若干网页中出现的正文，提炼结构化摘要；信息不足的字段用 null 或空数组，不要编造。${SCHEMA_BLOCK}`;
+const WEB_SYSTEM = `你可以联网搜索。请检索这个 SDR/无线电相关软件的官方主页、代码仓库、文档与介绍，据此提炼结构化摘要；实在查不到的字段用 null 或空数组，不要编造。${SCHEMA_BLOCK}`;
+
+const strArr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+
+/** 从可能夹带说明文字/代码块的文本中截取最外层 JSON 对象。 */
+function extractJsonObject(text: string): string {
+  const s = stripFences(text).trim();
+  const start = s.indexOf('{');
+  const end = s.lastIndexOf('}');
+  return start >= 0 && end > start ? s.slice(start, end + 1) : s;
+}
+
+/** 解析 flash 输出为定稿 GithubSummary。 */
+function parseSummary(text: string): GithubSummary | null {
+  if (!text.trim()) return null;
+  let o: Record<string, unknown>;
+  try {
+    o = parseJsonLoose(extractJsonObject(text)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const one = str(o.one_liner) || str(o.purpose);
+  const desc = str(o.description) || str(o.summary);
+  if (!one && !desc) return null;
+  return {
+    one_liner: one,
+    description: desc,
+    category: str(o.category),
+    supported_protocols: strArr(o.supported_protocols).length ? strArr(o.supported_protocols) : strArr(o.protocols),
+    has_network_service: o.has_network_service === true || o.has_network_port === true,
+    default_ports: strArr(o.default_ports),
+    deployment: strArr(o.deployment),
+    tech_stack: strArr(o.tech_stack),
+    hardware: strArr(o.hardware),
+    license: strOrNull(o.license),
+    homepage: strOrNull(o.homepage),
+    vendor_or_org: strOrNull(o.vendor_or_org),
+    search_keywords: strArr(o.search_keywords),
+    confidence: typeof o.confidence === 'number' ? Math.max(0, Math.min(1, o.confidence)) : 0.5,
+  };
+}
+
+/** flash 从 README 提炼定稿摘要。 */
+export async function summarizeReadme(name: string, readme: string): Promise<GithubSummary | null> {
+  const res = await completeDeepseek(
+    MODEL_FLASH,
+    README_SYSTEM,
+    [{ role: 'user', content: `项目名：${name}\n\nREADME：\n${readme.slice(0, 12000)}` }],
+    2048,
+  );
+  return parseSummary(res.text);
+}
+
+export function ensureGithubTable(db: DB): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS github_repos (
+       entity_id        TEXT PRIMARY KEY,
+       canonical        TEXT,
+       repo_url         TEXT,
+       owner            TEXT,
+       repo             TEXT,
+       purpose          TEXT,
+       protocols_json   TEXT,
+       has_network_port INTEGER,
+       default_ports_json TEXT,
+       language         TEXT,
+       summary_text     TEXT,
+       status           TEXT,          -- ok | no_repo | no_readme | error
+       error            TEXT,
+       fetched_at       TEXT
+     )`,
+  );
+  // 迁移：来源列 + 定稿摘要模板的结构化列（幂等补列）。
+  const cols = db.prepare(`PRAGMA table_info(github_repos)`).all() as Array<{ name: string }>;
+  const have = new Set(cols.map((c) => c.name));
+  const wanted: Array<[string, string]> = [
+    ['source', 'TEXT'], // github_readme | agentic_search | pages
+    ['category', 'TEXT'],
+    ['deployment_json', 'TEXT'],
+    ['tech_stack_json', 'TEXT'],
+    ['hardware_json', 'TEXT'],
+    ['license', 'TEXT'],
+    ['homepage', 'TEXT'],
+    ['vendor', 'TEXT'],
+    ['stars', 'INTEGER'],
+    ['last_active', 'TEXT'],
+    ['keywords_json', 'TEXT'],
+    ['confidence', 'REAL'],
+  ];
+  for (const [name, type] of wanted) {
+    if (!have.has(name)) db.exec(`ALTER TABLE github_repos ADD COLUMN ${name} ${type}`);
+  }
+}
+
+/** 汇总某实体在已抓页面里的正文（用于无 GitHub 仓库时的兜底摘要）。 */
+export function gatherEntityPageText(db: DB, entityId: string, canonical: string, maxChars = 10000): string {
+  const rows = db
+    .prepare(
+      `SELECT p.title AS title, p.text AS text
+       FROM page_entities pe JOIN pages p ON p.url_hash = pe.url_hash
+       WHERE pe.entity_id = ? AND p.status='ok' AND p.text_len > 200
+       ORDER BY pe.confidence DESC, p.text_len DESC
+       LIMIT 5`,
+    )
+    .all(entityId) as Array<{ title: string | null; text: string | null }>;
+  const parts: string[] = [];
+  let total = 0;
+  for (const r of rows) {
+    const seg = `【${r.title ?? canonical}】\n${(r.text ?? '').trim().slice(0, 4000)}`;
+    if (total + seg.length > maxChars) break;
+    parts.push(seg);
+    total += seg.length;
+  }
+  return parts.join('\n\n---\n\n');
+}
+
+/** flash 从已抓页面正文提炼定稿摘要（有本地页面正文时的兜底）。 */
+export async function summarizeFromPages(name: string, pageText: string): Promise<GithubSummary | null> {
+  const res = await completeDeepseek(
+    MODEL_FLASH,
+    PAGES_SYSTEM,
+    [{ role: 'user', content: `软件名：${name}\n\n相关网页正文：\n${pageText.slice(0, 12000)}` }],
+    2048,
+  );
+  return parseSummary(res.text);
+}
+
+/** 无 GitHub 仓库时：flash 自带联网搜索（服务端 web_search）→ 定稿摘要。 */
+export async function summarizeViaWebSearch(name: string): Promise<GithubSummary | null> {
+  // 联网检索会消耗输出预算（多轮 server_tool_use），给足 token 以留出最终 JSON 空间。
+  const res = await completeDeepseekWebSearch(
+    MODEL_FLASH,
+    WEB_SYSTEM,
+    [{ role: 'user', content: `软件名：${name}\n请联网搜索该软件，然后按上面的 JSON 模板输出摘要。` }],
+    8192,
+  );
+  return parseSummary(res.text);
+}
+
+export interface EnrichRow {
+  entity_id: string;
+  canonical: string;
+  repo_url: string | null;
+}
+
+/** 待富集的软件实体：优先 repo_url 指向 github 的；缺 github 摘要的。 */
+export function selectSoftwareToEnrich(db: DB, limit: number, onlyMissing: boolean): EnrichRow[] {
+  ensureGithubTable(db);
+  // 已成功且带定稿结构化字段（category）的才算完成；旧摘要（无 category）也会重跑。
+  const missing = onlyMissing
+    ? `AND e.entity_id NOT IN (SELECT entity_id FROM github_repos WHERE status='ok' AND category IS NOT NULL)`
+    : '';
+  return db
+    .prepare(
+      `SELECT e.entity_id, e.canonical, e.repo_url AS repo_url
+       FROM entities e
+       WHERE e.kind='software' ${missing}
+       ORDER BY (e.repo_url IS NOT NULL AND e.repo_url LIKE '%github.com%') DESC, e.mention_count DESC
+       LIMIT ?`,
+    )
+    .all(limit) as EnrichRow[];
+}
+
+export interface EnrichStats {
+  processed: number;
+  ok: number;
+  noRepo: number;
+  noReadme: number;
+  errors: number;
+}
+
+/** 逐个软件实体：定位 github 仓库 → 拉 README → flash 摘要 → 落 github_repos。 */
+export async function runGithubEnrich(
+  db: DB,
+  opts: {
+    limit: number;
+    onlyMissing?: boolean;
+    allowSearch?: boolean;
+    concurrency?: number;
+    onProgress?: (s: EnrichStats) => void;
+  },
+): Promise<EnrichStats> {
+  ensureGithubTable(db);
+  const rows = selectSoftwareToEnrich(db, opts.limit, opts.onlyMissing ?? true);
+  const stats: EnrichStats = { processed: 0, ok: 0, noRepo: 0, noReadme: 0, errors: 0 };
+  const concurrency = Math.max(1, opts.concurrency ?? 1);
+  const upsert = db.prepare(
+    `INSERT INTO github_repos
+       (entity_id,canonical,repo_url,owner,repo,purpose,protocols_json,has_network_port,default_ports_json,language,summary_text,status,error,fetched_at,source,
+        category,deployment_json,tech_stack_json,hardware_json,license,homepage,vendor,stars,last_active,keywords_json,confidence)
+     VALUES (@entity_id,@canonical,@repo_url,@owner,@repo,@purpose,@protocols_json,@has_network_port,@default_ports_json,@language,@summary_text,@status,@error,@fetched_at,@source,
+        @category,@deployment_json,@tech_stack_json,@hardware_json,@license,@homepage,@vendor,@stars,@last_active,@keywords_json,@confidence)
+     ON CONFLICT(entity_id) DO UPDATE SET
+       canonical=excluded.canonical, repo_url=excluded.repo_url, owner=excluded.owner, repo=excluded.repo,
+       purpose=excluded.purpose, protocols_json=excluded.protocols_json, has_network_port=excluded.has_network_port,
+       default_ports_json=excluded.default_ports_json, language=excluded.language, summary_text=excluded.summary_text,
+       status=excluded.status, error=excluded.error, fetched_at=excluded.fetched_at, source=excluded.source,
+       category=excluded.category, deployment_json=excluded.deployment_json, tech_stack_json=excluded.tech_stack_json,
+       hardware_json=excluded.hardware_json, license=excluded.license, homepage=excluded.homepage, vendor=excluded.vendor,
+       stars=excluded.stars, last_active=excluded.last_active, keywords_json=excluded.keywords_json, confidence=excluded.confidence`,
+  );
+
+  const processRow = async (row: EnrichRow): Promise<void> => {
+    const now = new Date().toISOString();
+    const base = {
+      entity_id: row.entity_id,
+      canonical: row.canonical,
+      repo_url: row.repo_url,
+      owner: null as string | null,
+      repo: null as string | null,
+      purpose: null as string | null, // one_liner
+      protocols_json: null as string | null,
+      has_network_port: null as number | null,
+      default_ports_json: null as string | null,
+      language: null as string | null,
+      summary_text: null as string | null, // description
+      status: 'error',
+      error: null as string | null,
+      fetched_at: now,
+      source: null as string | null,
+      category: null as string | null,
+      deployment_json: null as string | null,
+      tech_stack_json: null as string | null,
+      hardware_json: null as string | null,
+      license: null as string | null,
+      homepage: null as string | null,
+      vendor: null as string | null,
+      stars: null as number | null,
+      last_active: null as string | null,
+      keywords_json: null as string | null,
+      confidence: null as number | null,
+    };
+    const applySummary = (sum: GithubSummary, source: string): void => {
+      base.purpose = sum.one_liner;
+      base.summary_text = sum.description;
+      base.protocols_json = JSON.stringify(sum.supported_protocols);
+      base.has_network_port = sum.has_network_service ? 1 : 0;
+      base.default_ports_json = JSON.stringify(sum.default_ports);
+      base.category = sum.category || null;
+      base.deployment_json = JSON.stringify(sum.deployment);
+      base.tech_stack_json = JSON.stringify(sum.tech_stack);
+      base.hardware_json = JSON.stringify(sum.hardware);
+      // 语言优先取仓库元数据（下方 meta 合并），此处先用技术栈首项兜底。
+      base.language = base.language ?? sum.tech_stack[0] ?? null;
+      base.license = base.license ?? sum.license;
+      base.homepage = base.homepage ?? sum.homepage;
+      base.vendor = sum.vendor_or_org;
+      base.keywords_json = JSON.stringify(sum.search_keywords);
+      base.confidence = sum.confidence;
+      base.status = 'ok';
+      base.source = source;
+    };
+    const applyMeta = (meta: RepoMeta): void => {
+      base.stars = meta.stars;
+      base.last_active = meta.lastActive;
+      if (meta.language) base.language = meta.language;
+      if (meta.license) base.license = meta.license;
+      if (meta.homepage) base.homepage = meta.homepage;
+    };
+    // 有本地页面正文时的兜底（agentic 搜索也无结果时最后一招）。
+    const tryPagesFallback = async (): Promise<boolean> => {
+      const text = gatherEntityPageText(db, row.entity_id, row.canonical);
+      if (!text) return false;
+      const sum = await summarizeFromPages(row.canonical, text);
+      if (!sum) return false;
+      applySummary(sum, 'pages');
+      return true;
+    };
+    try {
+      let loc = parseGithubRepo(row.repo_url);
+      if (!loc && (opts.allowSearch ?? true)) {
+        const found = await searchRepo(row.canonical);
+        if (found) {
+          loc = { owner: found.owner, repo: found.repo };
+          base.repo_url = found.url;
+        }
+      }
+      let readme: string | null = null;
+      if (loc) {
+        base.owner = loc.owner;
+        base.repo = loc.repo;
+        // 先取仓库元数据（stars/license/主页/语言/最近活跃），再拉 README。
+        const meta = await fetchRepoMeta(loc.owner, loc.repo);
+        if (meta) applyMeta(meta);
+        readme = await fetchReadme(loc.owner, loc.repo);
+      }
+      // 找到 GitHub → 读 README 让 AI 摘要（summary_source=github_readme）。
+      if (loc && readme) {
+        const sum = await summarizeReadme(row.canonical, readme);
+        if (sum) {
+          applySummary(sum, 'github_readme');
+          stats.ok++;
+          upsert.run(base);
+          return;
+        }
+      }
+      // 找不到 GitHub → agentic 网络搜索让 AI 摘要（summary_source=agentic_search）。
+      if (!loc) {
+        const web = await summarizeViaWebSearch(row.canonical);
+        if (web) {
+          applySummary(web, 'agentic_search');
+          stats.ok++;
+          upsert.run(base);
+          return;
+        }
+      }
+      // 最后兜底：本地已抓页面正文。
+      if (await tryPagesFallback()) {
+        stats.ok++;
+        upsert.run(base);
+        return;
+      }
+      if (!loc) { base.status = 'no_repo'; stats.noRepo++; }
+      else if (!readme) { base.status = 'no_readme'; stats.noReadme++; }
+      else { base.status = 'error'; base.error = 'summary_empty'; stats.errors++; }
+      upsert.run(base);
+    } catch (e) {
+      base.status = 'error';
+      base.error = (e as Error).message.slice(0, 200);
+      stats.errors++;
+      try {
+        upsert.run(base);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  await runPool(rows, concurrency, async (row) => {
+    await processRow(row);
+    stats.processed++;
+    opts.onProgress?.(stats);
+  });
+  return stats;
+}
+
+/** github 摘要概况（看板/页面展示）。 */
+export function githubStats(db: DB): { total: number; ok: number; withPort: number; noRepo: number } {
+  ensureGithubTable(db);
+  const total = (db.prepare('SELECT COUNT(*) c FROM github_repos').get() as { c: number }).c;
+  const ok = (db.prepare("SELECT COUNT(*) c FROM github_repos WHERE status='ok'").get() as { c: number }).c;
+  const withPort = (db.prepare('SELECT COUNT(*) c FROM github_repos WHERE has_network_port=1').get() as { c: number }).c;
+  const noRepo = (db.prepare("SELECT COUNT(*) c FROM github_repos WHERE status='no_repo'").get() as { c: number }).c;
+  return { total, ok, withPort, noRepo };
+}
+
+export interface GithubRow {
+  canonical: string;
+  repoUrl: string | null;
+  language: string | null;
+  hasNetworkPort: number | null;
+  protocols: string | null;
+  defaultPorts: string | null;
+  purpose: string | null; // one_liner
+  summary: string | null; // description
+  status: string | null;
+  source: string | null;
+  fetchedAt: string | null;
+  category: string | null;
+  deployment: string | null;
+  techStack: string | null;
+  hardware: string | null;
+  license: string | null;
+  homepage: string | null;
+  vendor: string | null;
+  stars: number | null;
+  lastActive: string | null;
+  keywords: string | null;
+  confidence: number | null;
+}
+
+export function githubList(db: DB, limit: number): GithubRow[] {
+  ensureGithubTable(db);
+  const lim = limit > 0 ? ' LIMIT ?' : '';
+  const stmt = db.prepare(
+    `SELECT canonical, repo_url AS repoUrl, language, has_network_port AS hasNetworkPort,
+            protocols_json AS protocols, default_ports_json AS defaultPorts,
+            purpose, summary_text AS summary, status, source, fetched_at AS fetchedAt,
+            category, deployment_json AS deployment, tech_stack_json AS techStack, hardware_json AS hardware,
+            license, homepage, vendor, stars, last_active AS lastActive, keywords_json AS keywords, confidence
+     FROM github_repos ORDER BY (status='ok') DESC, has_network_port DESC, fetched_at DESC${lim}`,
+  );
+  return (lim ? stmt.all(limit) : stmt.all()) as GithubRow[];
+}
