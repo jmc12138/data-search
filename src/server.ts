@@ -344,7 +344,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
   }
   if (method === 'GET' && url.pathname === '/api/github/list') {
     try {
-      const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 200));
+      const limit = Math.min(100000, Math.max(1, Number(url.searchParams.get('limit')) || 200));
       sendJson(res, 200, { list: githubList(db, limit), stats: githubStats(db) });
     } catch (e) {
       sendJson(res, 500, { error: (e as Error).message });
@@ -376,7 +376,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
   }
   if (method === 'GET' && url.pathname === '/api/protocol/list') {
     try {
-      const limit = Math.min(2000, Math.max(1, Number(url.searchParams.get('limit')) || 1000));
+      const limit = Math.min(100000, Math.max(1, Number(url.searchParams.get('limit')) || 1000));
       sendJson(res, 200, { list: protocolList(db, limit), stats: protocolStats(db) });
     } catch (e) {
       sendJson(res, 500, { error: (e as Error).message });

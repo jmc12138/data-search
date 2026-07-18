@@ -486,11 +486,11 @@ const jarr=(j)=>{try{const a=JSON.parse(j||'[]');return Array.isArray(a)?a:[]}ca
 let ghMap={}, protoMap={};
 const expandedSw=new Set(), expandedPr=new Set();
 async function loadGhMap(){
-  try{ const r=await(await fetch('/api/github/list?limit=1000')).json();
+  try{ const r=await(await fetch('/api/github/list?limit=100000')).json();
     ghMap={}; (r.list||[]).forEach(x=>{ghMap[x.canonical]=x;}); }catch(e){}
 }
 async function loadProtoMap(){
-  try{ const r=await(await fetch('/api/protocol/list?limit=2000')).json();
+  try{ const r=await(await fetch('/api/protocol/list?limit=100000')).json();
     protoMap={}; (r.list||[]).forEach(x=>{protoMap[x.canonical]=x;}); }catch(e){}
 }
 const portBadge=(v)=>v==1?'<span class="badge b-good">有网口</span>':(v==0?'<span class="badge">无网口</span>':'');
