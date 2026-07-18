@@ -33,6 +33,30 @@ function migrateAddColumns(db: InstanceType<typeof Database>): void {
   addIfMissing('pages', 'text_len', 'text_len INTEGER NOT NULL DEFAULT 0');
   addIfMissing('entities', 'canonical_norm', 'canonical_norm TEXT');
   addIfMissing('entities', 'norm_len', 'norm_len INTEGER');
+  // 导航四项改造：entities 元数据列
+  addIfMissing('entities', 'category', 'category TEXT');
+  addIfMissing('entities', 'repo_url', 'repo_url TEXT');
+  addIfMissing('entities', 'license', 'license TEXT');
+  addIfMissing('entities', 'lang', 'lang TEXT');
+  // asset_instances：可达端点/指纹/归属软件列
+  addIfMissing('asset_instances', 'software', 'software TEXT');
+  addIfMissing('asset_instances', 'port', 'port INTEGER');
+  addIfMissing('asset_instances', 'ip', 'ip TEXT');
+  addIfMissing('asset_instances', 'version', 'version TEXT');
+  addIfMissing('asset_instances', 'operator', 'operator TEXT');
+  addIfMissing('asset_instances', 'lat', 'lat REAL');
+  addIfMissing('asset_instances', 'lon', 'lon REAL');
+  addIfMissing('asset_instances', 'access', 'access TEXT');
+  addIfMissing('asset_instances', 'fp_title', 'fp_title TEXT');
+  addIfMissing('asset_instances', 'fp_favicon', 'fp_favicon TEXT');
+  addIfMissing('asset_instances', 'fp_server', 'fp_server TEXT');
+  addIfMissing('asset_instances', 'fp_path', 'fp_path TEXT');
+  // page_extractions：新四项 JSON + 页面分类/相关度
+  addIfMissing('page_extractions', 'page_class', 'page_class TEXT');
+  addIfMissing('page_extractions', 'relevance', 'relevance REAL');
+  addIfMissing('page_extractions', 'software_json', 'software_json TEXT');
+  addIfMissing('page_extractions', 'protocols_json', 'protocols_json TEXT');
+  addIfMissing('page_extractions', 'aggregator_json', 'aggregator_json TEXT');
   // 旧 dispatch 索引被 (status, priority DESC, depth ASC) 取代
   db.exec('DROP INDEX IF EXISTS idx_frontier_dispatch');
 }

@@ -104,11 +104,16 @@ CREATE INDEX IF NOT EXISTS idx_frontier_domain   ON crawl_frontier(domain, statu
 -- 有价值页(is_asset∨is_discovery)的 deepseek-v4-flash 结构化抽取。见 docs 方案 §9.1。
 CREATE TABLE IF NOT EXISTS page_extractions (
   url_hash              TEXT PRIMARY KEY,
+  page_class            TEXT,          -- software|asset_instance|aggregator|protocol|mixed|other
+  relevance             REAL,          -- 领域相关度 0-1（<阈值只留记录不建实体）
   summary               TEXT,
   primary_topic         TEXT,
   language              TEXT,
-  assets_json           TEXT,          -- JSON 数组：相关资产/实例/软件
-  discovery_json        TEXT,          -- JSON 对象：涉及的软件/实现/业务/协议
+  software_json         TEXT,          -- JSON 数组：① 软件(代码)
+  protocols_json        TEXT,          -- JSON 数组：② 协议
+  assets_json           TEXT,          -- JSON 数组：③ 资产(可达实例)
+  aggregator_json       TEXT,          -- JSON 对象：④ 聚合站
+  discovery_json        TEXT,          -- 旧字段（保留兼容，新抽取写 null）
   related_urls_json     TEXT,          -- JSON 数组：回灌 frontier 的相关链接
   keywords_json         TEXT,          -- JSON 数组
   extraction_confidence REAL,
@@ -120,14 +125,18 @@ CREATE TABLE IF NOT EXISTS page_extractions (
 CREATE TABLE IF NOT EXISTS entities (
   entity_id       TEXT PRIMARY KEY,    -- canonical 归一后的稳定 id
   canonical       TEXT NOT NULL,       -- 规范名（KiwiSDR）
-  kind            TEXT NOT NULL,       -- software|implementation|protocol|hardware|org|service|product
+  kind            TEXT NOT NULL,       -- software|protocol（历史另有 hardware/org/service/product）
   layer           TEXT,                -- 器|网|链|云
+  category        TEXT,                -- 软件: sdr_rx|decoder|framework… ；协议: 数字语音|数据链…
   canonical_norm  TEXT,                -- normalizeEntityName(canonical)，归并查询用（避免每次现算）
   norm_len        INTEGER,             -- length(canonical_norm)，编辑距离长度预筛用
   aliases         TEXT,                -- JSON 数组：已知别名/写法
   description     TEXT,
   homepage        TEXT,
   vendor_or_org   TEXT,
+  repo_url        TEXT,                -- 软件代码仓库
+  license         TEXT,                -- 软件许可证
+  lang            TEXT,                -- 软件主要编程语言
   favicon_hash    TEXT,                -- 供互联网测绘（FOFA/Shodan）
   instance_count  INTEGER DEFAULT 0,
   mention_count   INTEGER DEFAULT 0,
@@ -155,17 +164,44 @@ CREATE INDEX IF NOT EXISTS idx_page_entities_entity ON page_entities(entity_id);
 
 CREATE TABLE IF NOT EXISTS asset_instances (  -- 具体活体实例（隶属某软件实体）
   instance_id   TEXT PRIMARY KEY,
-  entity_id     TEXT,
-  url           TEXT,
+  entity_id     TEXT,                  -- 所属软件实体
+  software      TEXT,                  -- 所属软件 canonical（冗余，便于直接查）
+  url           TEXT,                  -- 可达端点 endpoint
   host          TEXT,
+  port          INTEGER,
+  ip            TEXT,
+  version       TEXT,
+  operator      TEXT,                  -- 运营者/呼号
   location      TEXT,
+  lat           REAL,
+  lon           REAL,
   freq_bands    TEXT,                  -- JSON 数组
+  access        TEXT,                  -- open|login|unknown
   online_status TEXT,
+  fp_title      TEXT,                  -- 测绘指纹：标题特征
+  fp_favicon    TEXT,                  -- 测绘指纹：favicon hash
+  fp_server     TEXT,                  -- 测绘指纹：Server/banner
+  fp_path       TEXT,                  -- 测绘指纹：特征路径
   source        TEXT,                  -- extract|directory|survey
   first_seen    TEXT,
   updated_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_asset_instances_entity ON asset_instances(entity_id);
+
+-- ④ 聚合站：列出大量实例的目录/地图/接收机列表/论坛（每页一行）。
+CREATE TABLE IF NOT EXISTS aggregators (
+  url_hash         TEXT PRIMARY KEY,
+  url              TEXT,
+  domain           TEXT,
+  agg_type         TEXT,               -- receiver_list|map|directory|forum
+  lists_software   TEXT,               -- JSON 数组：聚合哪些软件的实例
+  listed_endpoints TEXT,               -- JSON 数组：本页直接看到的实例地址
+  listed_count     INTEGER DEFAULT 0,
+  evidence         TEXT,
+  first_seen       TEXT,
+  updated_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_aggregators_domain ON aggregators(domain);
 
 -- 线2 出口A：flash 抽取发现"新软件/实体"→生成的待搜索关键词队列（线3 search-expand 消费）。
 CREATE TABLE IF NOT EXISTS search_keywords (

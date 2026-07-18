@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { normalizeEntityName } from '../taxonomy.js';
 import { urlHash } from '../normalize.js';
+import { settings } from '../config.js';
 import type { EntityKind, PageExtraction } from './schema.js';
 
 type DB = InstanceType<typeof Database>;
@@ -44,6 +45,16 @@ export interface ResolveResult {
   created: boolean;
 }
 
+/** 元数据回填（软件：repo/homepage/vendor/license/lang/category；协议：category）。COALESCE 只补空。 */
+interface EntityMeta {
+  category?: string | null;
+  repo_url?: string | null;
+  homepage?: string | null;
+  vendor_or_org?: string | null;
+  license?: string | null;
+  lang?: string | null;
+}
+
 /** entity_id：kind + canonical 归一后的稳定 id（避免不同 kind 归一后撞名，如 OpenWebRX/OpenWebRX+）。 */
 export function entityIdOf(canonical: string, kind: EntityKind): string {
   return `${kind}:${normalizeEntityName(canonical)}`;
@@ -80,9 +91,34 @@ export function canReachThreshold(lenA: number, lenB: number, threshold: number)
 
 const MERGE_THRESHOLD = 0.9;
 
+/** 通用技术黑名单（归一化）：OS/语言/容器/代码托管等，不作为软件/协议实体入库。 */
+const GENERIC_BLOCKLIST = new Set(
+  (settings.EXTRACT?.GENERIC_BLOCKLIST ?? []).map((s) => normalizeEntityName(s)),
+);
+const MIN_RELEVANCE = settings.EXTRACT?.MIN_RELEVANCE ?? 0.5;
+
+function isBlocked(name: string | null | undefined): boolean {
+  if (!name) return false;
+  return GENERIC_BLOCKLIST.has(normalizeEntityName(name));
+}
+
+/** endpoint 解析：返回 {host, port, url}，无法解析或非服务地址返回 null。 */
+function parseEndpoint(raw: string | null): { url: string; host: string | null; port: number | null } | null {
+  const v = (raw ?? '').trim();
+  if (!v) return null;
+  try {
+    const u = new URL(v.includes('://') ? v : `http://${v}`);
+    if (!u.host) return null;
+    const port = u.port ? Number(u.port) : null;
+    return { url: u.toString(), host: u.host, port: Number.isFinite(port as number) ? port : null };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 全局实体注册表：把每页抽取的 mentioned_entities/assets 归并到唯一 canonical，
- * 增量维护 entities / entity_aliases / page_entities / asset_instances，并落 page_extractions。
+ * 全局实体注册表：把每页抽取的 software/protocols/assets/aggregator 归并入库，
+ * 增量维护 entities / entity_aliases / page_entities / asset_instances / aggregators，并落 page_extractions。
  */
 export class EntityRegistry {
   private readonly aliasGet: ReturnType<DB['prepare']>;
@@ -93,9 +129,11 @@ export class EntityRegistry {
   private readonly entityBumpMention: ReturnType<DB['prepare']>;
   private readonly entityBumpInstance: ReturnType<DB['prepare']>;
   private readonly entityFill: ReturnType<DB['prepare']>;
+  private readonly entityFillMeta: ReturnType<DB['prepare']>;
   private readonly pageEntityPut: ReturnType<DB['prepare']>;
   private readonly instancePut: ReturnType<DB['prepare']>;
   private readonly instanceExists: ReturnType<DB['prepare']>;
+  private readonly aggregatorPut: ReturnType<DB['prepare']>;
   private readonly extractionPut: ReturnType<DB['prepare']>;
   private readonly extractionExists: ReturnType<DB['prepare']>;
   private readonly entityCountStmt: Database.Statement<[], unknown>;
@@ -104,17 +142,18 @@ export class EntityRegistry {
     this.aliasGet = db.prepare('SELECT entity_id FROM entity_aliases WHERE alias_norm = ?');
     this.aliasPut = db.prepare('INSERT OR IGNORE INTO entity_aliases (alias_norm, entity_id) VALUES (@alias_norm, @entity_id)');
     this.entityGet = db.prepare('SELECT * FROM entities WHERE entity_id = ?');
-    // 长度预筛下沉到 DB：只取长度窗口内的同 kind 实体（idx_entities_kind_len），避免每次全量取回+现算归一化。
     this.entityByKind = db.prepare(
       `SELECT entity_id, canonical, canonical_norm FROM entities
        WHERE kind = @kind AND norm_len BETWEEN @lo AND @hi`,
     );
     this.entityInsert = db.prepare(
       `INSERT OR IGNORE INTO entities
-        (entity_id, canonical, kind, layer, canonical_norm, norm_len, aliases, description, homepage, vendor_or_org,
-         favicon_hash, instance_count, mention_count, needs_review, first_seen_page, updated_at)
-       VALUES (@entity_id, @canonical, @kind, @layer, @canonical_norm, @norm_len, @aliases, @description, @homepage, @vendor_or_org,
-         @favicon_hash, @instance_count, @mention_count, @needs_review, @first_seen_page, @updated_at)`,
+        (entity_id, canonical, kind, layer, category, canonical_norm, norm_len, aliases, description, homepage,
+         vendor_or_org, repo_url, license, lang, favicon_hash, instance_count, mention_count, needs_review,
+         first_seen_page, updated_at)
+       VALUES (@entity_id, @canonical, @kind, @layer, @category, @canonical_norm, @norm_len, @aliases, @description, @homepage,
+         @vendor_or_org, @repo_url, @license, @lang, @favicon_hash, @instance_count, @mention_count, @needs_review,
+         @first_seen_page, @updated_at)`,
     );
     this.entityBumpMention = db.prepare(
       'UPDATE entities SET mention_count = mention_count + 1, updated_at = @now WHERE entity_id = @entity_id',
@@ -123,9 +162,18 @@ export class EntityRegistry {
       'UPDATE entities SET instance_count = instance_count + 1, updated_at = @now WHERE entity_id = @entity_id',
     );
     this.entityFill = db.prepare(
+      `UPDATE entities SET layer = COALESCE(layer, @layer), updated_at = @updated_at WHERE entity_id = @entity_id`,
+    );
+    // 元数据回填：只补空字段（COALESCE），不覆盖已有值。
+    this.entityFillMeta = db.prepare(
       `UPDATE entities SET
-         layer = COALESCE(layer, @layer),
-         updated_at = @updated_at
+         category      = COALESCE(category, @category),
+         repo_url      = COALESCE(repo_url, @repo_url),
+         homepage      = COALESCE(homepage, @homepage),
+         vendor_or_org = COALESCE(vendor_or_org, @vendor_or_org),
+         license       = COALESCE(license, @license),
+         lang          = COALESCE(lang, @lang),
+         updated_at    = @updated_at
        WHERE entity_id = @entity_id`,
     );
     this.pageEntityPut = db.prepare(
@@ -134,18 +182,26 @@ export class EntityRegistry {
     );
     this.instancePut = db.prepare(
       `INSERT OR REPLACE INTO asset_instances
-        (instance_id, entity_id, url, host, location, freq_bands, online_status, source, first_seen, updated_at)
-       VALUES (@instance_id, @entity_id, @url, @host, @location, @freq_bands, @online_status, @source,
+        (instance_id, entity_id, software, url, host, port, ip, version, operator, location, lat, lon,
+         freq_bands, access, online_status, fp_title, fp_favicon, fp_server, fp_path, source, first_seen, updated_at)
+       VALUES (@instance_id, @entity_id, @software, @url, @host, @port, @ip, @version, @operator, @location, @lat, @lon,
+         @freq_bands, @access, @online_status, @fp_title, @fp_favicon, @fp_server, @fp_path, @source,
          COALESCE((SELECT first_seen FROM asset_instances WHERE instance_id = @instance_id), @now), @now)`,
+    );
+    this.instanceExists = db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?');
+    this.aggregatorPut = db.prepare(
+      `INSERT OR REPLACE INTO aggregators
+        (url_hash, url, domain, agg_type, lists_software, listed_endpoints, listed_count, evidence, first_seen, updated_at)
+       VALUES (@url_hash, @url, @domain, @agg_type, @lists_software, @listed_endpoints, @listed_count, @evidence,
+         COALESCE((SELECT first_seen FROM aggregators WHERE url_hash = @url_hash), @now), @now)`,
     );
     this.extractionPut = db.prepare(
       `INSERT OR REPLACE INTO page_extractions
-        (url_hash, summary, primary_topic, language, assets_json, discovery_json,
-         related_urls_json, keywords_json, extraction_confidence, model, extracted_at)
-       VALUES (@url_hash, @summary, @primary_topic, @language, @assets_json, @discovery_json,
-         @related_urls_json, @keywords_json, @extraction_confidence, @model, @extracted_at)`,
+        (url_hash, page_class, relevance, summary, primary_topic, language, software_json, protocols_json,
+         assets_json, aggregator_json, related_urls_json, keywords_json, extraction_confidence, model, extracted_at)
+       VALUES (@url_hash, @page_class, @relevance, @summary, @primary_topic, @language, @software_json, @protocols_json,
+         @assets_json, @aggregator_json, @related_urls_json, @keywords_json, @extraction_confidence, @model, @extracted_at)`,
     );
-    this.instanceExists = db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?');
     this.extractionExists = db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?');
     this.entityCountStmt = db.prepare('SELECT COUNT(*) AS c FROM entities');
     this.backfillNorm();
@@ -179,12 +235,16 @@ export class EntityRegistry {
           canonical: s.canonical,
           kind: s.kind,
           layer: s.layer ?? null,
+          category: null,
           canonical_norm: norm,
           norm_len: norm.length,
           aliases: JSON.stringify([...new Set(aliases)]),
           description: s.description ?? null,
           homepage: s.homepage ?? null,
           vendor_or_org: s.vendor_or_org ?? null,
+          repo_url: null,
+          license: null,
+          lang: null,
           favicon_hash: s.favicon_hash ?? null,
           instance_count: 0,
           mention_count: 0,
@@ -221,8 +281,7 @@ export class EntityRegistry {
       return { entityId: cid, created: false };
     }
 
-    // 3) 与同类已有 canonical 高相似 → 并入。长度窗口由 canReachThreshold 反解，
-    //    索引内完成预筛，只对窗口内候选算编辑距离。
+    // 3) 与同类已有 canonical 高相似 → 并入。
     const len = canonNorm.length;
     const kin = this.entityByKind.all({
       kind: input.kind,
@@ -245,12 +304,16 @@ export class EntityRegistry {
       canonical: canonicalName,
       kind: input.kind,
       layer: input.layer ?? null,
+      category: null,
       canonical_norm: canonNorm,
       norm_len: canonNorm.length,
       aliases: JSON.stringify([...new Set([input.surface, canonicalName])]),
       description: null,
       homepage: null,
       vendor_or_org: null,
+      repo_url: null,
+      license: null,
+      lang: null,
       favicon_hash: null,
       instance_count: 0,
       mention_count: 0,
@@ -263,25 +326,44 @@ export class EntityRegistry {
     return { entityId: cid, created: true };
   }
 
+  private fillMeta(entityId: string, meta: EntityMeta): void {
+    this.entityFillMeta.run({
+      entity_id: entityId,
+      category: meta.category ?? null,
+      repo_url: meta.repo_url ?? null,
+      homepage: meta.homepage ?? null,
+      vendor_or_org: meta.vendor_or_org ?? null,
+      license: meta.license ?? null,
+      lang: meta.lang ?? null,
+      updated_at: new Date().toISOString(),
+    });
+  }
+
   /**
-   * 保存一页的抽取结果并更新全局注册表。返回本页涉及实体/实例数，
-   * 以及**本页首次新建**的实体（供线2出口A 生成搜索关键词，已知实体不重复搜）。
+   * 保存一页的抽取结果并更新全局注册表。relevance 低于阈值只落记录、不建实体/实例（止噪声）。
+   * 返回本页涉及实体/实例数，以及**本页首次新建**的实体（供生成搜索关键词）。
    */
   saveExtraction(
     pageHash: string,
     ext: PageExtraction,
     model: string,
+    pageUrl: string | null = null,
+    domain: string | null = null,
   ): { entities: number; instances: number; created: Array<{ entityId: string; canonical: string; kind: EntityKind }> } {
     const now = new Date().toISOString();
     const created: Array<{ entityId: string; canonical: string; kind: EntityKind }> = [];
     return this.db.transaction(() => {
       this.extractionPut.run({
         url_hash: pageHash,
+        page_class: ext.page_class,
+        relevance: ext.relevance,
         summary: ext.summary,
         primary_topic: ext.primary_topic,
         language: ext.language,
+        software_json: JSON.stringify(ext.software),
+        protocols_json: JSON.stringify(ext.protocols),
         assets_json: JSON.stringify(ext.assets),
-        discovery_json: ext.discovery ? JSON.stringify(ext.discovery) : null,
+        aggregator_json: ext.aggregator ? JSON.stringify(ext.aggregator) : null,
         related_urls_json: JSON.stringify(ext.related_urls),
         keywords_json: JSON.stringify(ext.keywords),
         extraction_confidence: ext.extraction_confidence,
@@ -292,58 +374,108 @@ export class EntityRegistry {
       let entities = 0;
       let instances = 0;
 
-      for (const m of ext.mentioned_entities) {
-        const res = this.resolve(
-          { surface: m.surface, canonical: m.canonical, kind: m.kind, layer: m.layer, confidence: m.confidence },
-          pageHash,
-        );
-        const entityId = res.entityId;
-        if (res.created) created.push({ entityId, canonical: m.canonical?.trim() || m.surface.trim(), kind: m.kind });
+      // relevance 闸门：不相关页只留抽取记录，不污染注册表。
+      if (ext.relevance < MIN_RELEVANCE) return { entities, instances, created };
+
+      // ① 软件实体（回填 repo/homepage/vendor/license/lang/category）。
+      for (const s of ext.software) {
+        const canonical = s.canonical?.trim() || s.name.trim();
+        if (isBlocked(canonical) || isBlocked(s.name)) continue;
+        const res = this.resolve({ surface: s.name, canonical, kind: 'software', confidence: 1 }, pageHash);
+        if (res.created) created.push({ entityId: res.entityId, canonical, kind: 'software' });
+        this.fillMeta(res.entityId, {
+          category: s.category,
+          repo_url: s.repo_url,
+          homepage: s.homepage,
+          vendor_or_org: s.vendor_or_org,
+          license: s.license,
+          lang: s.lang,
+        });
         const info = this.pageEntityPut.run({
           url_hash: pageHash,
-          entity_id: entityId,
-          kind: m.kind,
-          role_in_page: m.role_in_page,
-          confidence: m.confidence,
+          entity_id: res.entityId,
+          kind: 'software',
+          role_in_page: 'subject',
+          confidence: 1,
         });
         if (info.changes > 0) {
-          this.entityBumpMention.run({ now, entity_id: entityId });
+          this.entityBumpMention.run({ now, entity_id: res.entityId });
           entities++;
         }
       }
 
-      // 在线实例 → asset_instances，并计入所属软件实体。
-      for (const a of ext.assets) {
-        const canonical = a.canonical?.trim() || a.name.trim();
-        // 资产（实例或软件）都归属到一个 software 实体（如 KiwiSDR）。
-        const res = this.resolve({ surface: a.name, canonical, kind: 'software', confidence: 1 }, pageHash);
-        const entityId = res.entityId;
-        if (res.created) created.push({ entityId, canonical, kind: 'software' });
-        if (a.asset_type === 'instance' && a.instance_url) {
-          const instanceId = urlHash(a.instance_url);
-          let host: string | null = null;
-          try {
-            host = new URL(a.instance_url).host;
-          } catch {
-            host = null;
-          }
-          const existed = this.instanceExists.get(instanceId);
-          this.instancePut.run({
-            instance_id: instanceId,
-            entity_id: entityId,
-            url: a.instance_url,
-            host,
-            location: a.location,
-            freq_bands: JSON.stringify(a.freq_bands),
-            online_status: a.online_status,
-            source: 'extract',
-            now,
-          });
-          if (!existed) {
-            this.entityBumpInstance.run({ now, entity_id: entityId });
-            instances++;
-          }
+      // ② 协议实体（带 category）。
+      for (const p of ext.protocols) {
+        const canonical = p.canonical?.trim() || p.name.trim();
+        if (isBlocked(canonical) || isBlocked(p.name)) continue;
+        const res = this.resolve({ surface: p.name, canonical, kind: 'protocol', confidence: 1 }, pageHash);
+        if (res.created) created.push({ entityId: res.entityId, canonical, kind: 'protocol' });
+        this.fillMeta(res.entityId, { category: p.category });
+        const info = this.pageEntityPut.run({
+          url_hash: pageHash,
+          entity_id: res.entityId,
+          kind: 'protocol',
+          role_in_page: 'subject',
+          confidence: 1,
+        });
+        if (info.changes > 0) {
+          this.entityBumpMention.run({ now, entity_id: res.entityId });
+          entities++;
         }
+      }
+
+      // ③ 资产实例：必须有可达 endpoint + 归属软件。
+      for (const a of ext.assets) {
+        const ep = parseEndpoint(a.endpoint);
+        if (!ep) continue;
+        const swName = a.software?.trim();
+        if (!swName || isBlocked(swName)) continue;
+        const swRes = this.resolve({ surface: swName, canonical: swName, kind: 'software', confidence: 1 }, pageHash);
+        if (swRes.created) created.push({ entityId: swRes.entityId, canonical: swName, kind: 'software' });
+        const instanceId = urlHash(ep.url);
+        const existed = this.instanceExists.get(instanceId);
+        this.instancePut.run({
+          instance_id: instanceId,
+          entity_id: swRes.entityId,
+          software: swName,
+          url: ep.url,
+          host: a.host ?? ep.host,
+          port: a.port ?? ep.port,
+          ip: a.ip,
+          version: a.version,
+          operator: a.operator,
+          location: a.location,
+          lat: a.lat,
+          lon: a.lon,
+          freq_bands: JSON.stringify(a.freq_bands),
+          access: a.access,
+          online_status: a.online_status,
+          fp_title: a.fingerprint.title,
+          fp_favicon: a.fingerprint.favicon_hash,
+          fp_server: a.fingerprint.server,
+          fp_path: a.fingerprint.path_sig,
+          source: 'extract',
+          now,
+        });
+        if (!existed) {
+          this.entityBumpInstance.run({ now, entity_id: swRes.entityId });
+          instances++;
+        }
+      }
+
+      // ④ 聚合站。
+      if (ext.aggregator) {
+        this.aggregatorPut.run({
+          url_hash: pageHash,
+          url: pageUrl,
+          domain,
+          agg_type: ext.aggregator.agg_type,
+          lists_software: JSON.stringify(ext.aggregator.lists_software),
+          listed_endpoints: JSON.stringify(ext.aggregator.listed_endpoints),
+          listed_count: ext.aggregator.listed_count,
+          evidence: ext.aggregator.evidence,
+          now,
+        });
       }
 
       return { entities, instances, created };

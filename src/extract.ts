@@ -100,13 +100,18 @@ export async function runExtract(args: ExtractArgs, extractor: Extractor = flash
             failedHashes.add(p.url_hash);
             return;
           }
-          const r = registry.saveExtraction(p.url_hash, ext, extractor.model);
+          const r = registry.saveExtraction(p.url_hash, ext, extractor.model, p.url, p.domain);
           done++;
           if (args.feedback) {
             // 线2出口B：本页有用外链 related_urls → 候选队列（kind=related）。
             const rel: CandidateInput[] = [];
             for (const ru of ext.related_urls) {
               const abs = resolveRelated(ru.url, p.url);
+              if (abs) rel.push({ url: abs, kind: 'related', origin: p.url_hash });
+            }
+            // 聚合站列出的实例地址 → 也回灌候选队列，逐个抓取后成为正式资产。
+            for (const ep of ext.aggregator?.listed_endpoints ?? []) {
+              const abs = resolveRelated(ep, p.url);
               if (abs) rel.push({ url: abs, kind: 'related', origin: p.url_hash });
             }
             fedUrls += candidates.add(rel);
