@@ -93,17 +93,40 @@ export function parseGithubRepo(url: string | null | undefined): { owner: string
   return { owner: m[1], repo: m[2].replace(/\.git$/i, '') };
 }
 
-/** 用 GitHub 搜索 API 按软件名找最相关仓库（无 repo_url 时的兜底）。 */
+/** 规范化用于名字比对：去掉非字母数字，转小写。 */
+function normName(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** 判断搜索命中的仓库名是否真对应该软件名，防止把泛名绑到不相关的高星仓库。 */
+export function repoMatchesName(name: string, fullName: string): boolean {
+  const n = normName(name);
+  if (!n) return false;
+  const repo = normName(fullName.split('/')[1] ?? '');
+  if (!repo) return false;
+  // 名字太短(泛名，如 qle/fm/rx)：要求仓库名段精确等于，避免误绑。
+  if (n.length < 4) return repo === n;
+  // 子串匹配时，被包含的一方至少 4 字符，避免短片段误命中。
+  if (repo.includes(n)) return true;
+  if (n.includes(repo) && repo.length >= 4) return true;
+  return false;
+}
+
+/** 用 GitHub 搜索 API 按软件名找最相关仓库（无 repo_url 时的兜底）。
+ *  取前若干候选并做名字校验，只有名字确实对应才采用，否则返回 null（退回联网搜索/页面正文）。 */
 export async function searchRepo(name: string): Promise<{ owner: string; repo: string; url: string } | null> {
   const q = encodeURIComponent(`${name} SDR radio in:name,description`);
   await searchGate.wait();
-  const res = await ghFetch(`${GH_API}/search/repositories?q=${q}&sort=stars&per_page=1`);
+  const res = await ghFetch(`${GH_API}/search/repositories?q=${q}&sort=stars&per_page=5`);
   if (!res.ok) return null;
   const data = (await res.json()) as { items?: Array<{ full_name?: string; html_url?: string }> };
-  const top = data.items?.[0];
-  if (!top?.full_name || !top.html_url) return null;
-  const [owner, repo] = top.full_name.split('/');
-  return { owner, repo, url: top.html_url };
+  for (const it of data.items ?? []) {
+    if (!it.full_name || !it.html_url) continue;
+    if (!repoMatchesName(name, it.full_name)) continue;
+    const [owner, repo] = it.full_name.split('/');
+    return { owner, repo, url: it.html_url };
+  }
+  return null;
 }
 
 /** 拉取仓库 README 原文（raw）。 */
@@ -165,6 +188,28 @@ const strArr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
 
+// 定稿的 7 类类别；模型可能回英文/近义词，统一归一化到这套词表。
+const CATEGORY_CANON = new Set(['sdr_rx', 'sdr_tx', '解码器', '框架', '仪表盘', '日志', '其他']);
+const CATEGORY_ALIASES: Record<string, string> = {
+  decoder: '解码器', 解码: '解码器', 解调: '解码器',
+  framework: '框架', lib: '框架', library: '框架', sdk: '框架',
+  dashboard: '仪表盘', panel: '仪表盘', 面板: '仪表盘', ui: '仪表盘',
+  logger: '日志', log: '日志', logging: '日志', 记录: '日志',
+  rx: 'sdr_rx', receiver: 'sdr_rx', 接收: 'sdr_rx', 接收机: 'sdr_rx',
+  tx: 'sdr_tx', transmitter: 'sdr_tx', 发射: 'sdr_tx', 发射机: 'sdr_tx',
+  other: '其他', misc: '其他', unknown: '其他',
+};
+
+/** 把模型返回的类别归一化到定稿 7 类，未知一律 其他。 */
+export function normalizeCategory(raw: string): string {
+  const v = raw.trim();
+  if (!v) return '其他';
+  if (CATEGORY_CANON.has(v)) return v;
+  const low = v.toLowerCase();
+  if (CATEGORY_CANON.has(low)) return low; // sdr_rx / sdr_tx 大小写容错
+  return CATEGORY_ALIASES[low] ?? '其他';
+}
+
 /** 从可能夹带说明文字/代码块的文本中截取最外层 JSON 对象。 */
 function extractJsonObject(text: string): string {
   const s = stripFences(text).trim();
@@ -188,7 +233,7 @@ function parseSummary(text: string): GithubSummary | null {
   return {
     one_liner: one,
     description: desc,
-    category: str(o.category),
+    category: normalizeCategory(str(o.category)),
     supported_protocols: strArr(o.supported_protocols).length ? strArr(o.supported_protocols) : strArr(o.protocols),
     has_network_service: o.has_network_service === true || o.has_network_port === true,
     default_ports: strArr(o.default_ports),
