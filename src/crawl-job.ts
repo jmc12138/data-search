@@ -9,6 +9,7 @@ import { stripFences } from './classification/prompt.js';
 import { retrieveAndRank } from './search-agent.js';
 import { runGithubEnrich } from './github/enrich.js';
 import { runProtocolSummarize } from './protocol/summary.js';
+import { runAggregatorSummarize } from './aggregator/summary.js';
 import { collectDocs, rebuildFts, rebuildVec } from './search/store.js';
 
 type DB = InstanceType<typeof Database>;
@@ -332,6 +333,18 @@ async function driveJob(
           },
         });
         say(`协议摘要完成：处理 ${pr.processed} · 成功 ${pr.ok} · 失败 ${pr.errors}`);
+        say('自动聚合站摘要（新聚合站）…');
+        const aggConc = Number(process.env.AGG_CONC) || 60;
+        const agg = await runAggregatorSummarize(db, {
+          limit: 5000,
+          onlyMissing: true,
+          concurrency: aggConc,
+          onProgress: (s) => {
+            setEnrich('aggregator', { processed: s.processed, ok: s.ok });
+            if (s.processed % 20 === 0) say(`  agg 处理 ${s.processed} · 成功 ${s.ok}`);
+          },
+        });
+        say(`聚合站摘要完成：处理 ${agg.processed} · 成功 ${agg.ok} · 失败 ${agg.errors}`);
         setEnrich('reindex', {});
         say('重建检索索引…');
         const docs = collectDocs(db);

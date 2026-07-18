@@ -21,6 +21,7 @@ import { hybridSearch, agenticSearch } from './search/agent.js';
 import { startCrawlJob, activeJob, listJobs, jobLogTail, jobProgress, ensureJobTable } from './crawl-job.js';
 import { runGithubEnrich, githubStats, githubList, githubGet, ensureGithubTable, type EnrichStats } from './github/enrich.js';
 import { runProtocolSummarize, protocolStats, protocolList, protocolGet, ensureProtocolTable, type ProtoStats } from './protocol/summary.js';
+import { runAggregatorSummarize, aggregatorSummaryStats, aggregatorGet, ensureAggregatorSummaryTable, type AggStats } from './aggregator/summary.js';
 
 const EXPORT_TYPES: ExportType[] = ['software', 'protocol', 'asset', 'aggregator'];
 const SEARCH_KINDS = new Set(['all', 'software', 'protocol', 'asset', 'aggregator', 'page', 'github']);
@@ -44,6 +45,13 @@ const protocolState = {
   running: false,
   startedAt: '' as string,
   stats: null as ProtoStats | null,
+  error: '' as string,
+  at: '' as string,
+};
+const aggregatorState = {
+  running: false,
+  startedAt: '' as string,
+  stats: null as AggStats | null,
   error: '' as string,
   at: '' as string,
 };
@@ -154,6 +162,30 @@ function startProtocolSummarize(db: DB, limit: number, onlyMissing: boolean): vo
     } finally {
       protocolState.running = false;
       protocolState.at = new Date().toISOString();
+    }
+  })();
+}
+
+function startAggregatorSummarize(db: DB, limit: number, onlyMissing: boolean): void {
+  if (aggregatorState.running) return;
+  aggregatorState.running = true;
+  aggregatorState.startedAt = new Date().toISOString();
+  aggregatorState.error = '';
+  void (async () => {
+    try {
+      aggregatorState.stats = await runAggregatorSummarize(db, {
+        limit,
+        onlyMissing,
+        concurrency: Number(process.env.AGG_CONC) || 60,
+        onProgress: (s) => {
+          aggregatorState.stats = s;
+        },
+      });
+    } catch (e) {
+      aggregatorState.error = (e as Error).message;
+    } finally {
+      aggregatorState.running = false;
+      aggregatorState.at = new Date().toISOString();
     }
   })();
 }
@@ -446,6 +478,40 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     }
     return;
   }
+  if (method === 'POST' && url.pathname === '/api/aggregator/enrich') {
+    void (async () => {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as { limit?: number; onlyMissing?: boolean };
+        const limit = Math.min(1000, Math.max(1, Number(body.limit) || 20));
+        startAggregatorSummarize(db, limit, body.onlyMissing ?? true);
+        sendJson(res, 202, { started: true, state: aggregatorState });
+      } catch (e) {
+        sendJson(res, 500, { error: (e as Error).message });
+      }
+    })();
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/aggregator/status') {
+    try {
+      sendJson(res, 200, { state: aggregatorState, stats: aggregatorSummaryStats(db) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/aggregator/get') {
+    const u = url.searchParams.get('url') ?? '';
+    if (!u) {
+      sendJson(res, 400, { error: '缺 url 参数' });
+      return;
+    }
+    try {
+      sendJson(res, 200, { row: aggregatorGet(db, u) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
 
   sendJson(res, 404, { error: 'not found' });
 }
@@ -457,6 +523,7 @@ export function runServer(args: ServerArgs): ReturnType<typeof createServer> {
   ensureJobTable(db);
   ensureGithubTable(db);
   ensureProtocolTable(db);
+  ensureAggregatorSummaryTable(db);
   // 启动即同步重建 FTS（快）。向量索引很吃 CPU，仅当库里为空时才后台构建一次
   // （结果落库 search_vec，跨重启复用）；数据更新后由前端「重建索引」按钮手动触发。
   try {

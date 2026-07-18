@@ -82,6 +82,7 @@ export interface AggregatorRow {
   listedCount: number;
   listsSoftware: string | null; // JSON 数组文本
   updatedAt: string | null;
+  hasSummary: number;
 }
 
 export interface DashboardSnapshot {
@@ -306,13 +307,21 @@ function aggregatorSummary(db: DB): AggregatorSummary {
   return { total, byType };
 }
 
+function aggTableExists(db: DB): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='aggregator_summaries'").get() != null;
+}
+
 function aggregatorList(db: DB, limit: number): AggregatorRow[] {
   const lim = limit > 0 ? ' LIMIT ?' : '';
+  const hasSummary = aggTableExists(db)
+    ? `EXISTS(SELECT 1 FROM aggregator_summaries s WHERE s.url=a.url AND s.status='ok')`
+    : '0';
   const sql = `
-    SELECT url, domain, agg_type AS aggType, listed_count AS listedCount,
-           lists_software AS listsSoftware, updated_at AS updatedAt
-    FROM (${AGG_DEDUP_SQL})
-    ORDER BY listed_count DESC, updated_at DESC${lim}`;
+    SELECT a.url, a.domain, a.agg_type AS aggType, a.listed_count AS listedCount,
+           a.lists_software AS listsSoftware, a.updated_at AS updatedAt,
+           ${hasSummary} AS hasSummary
+    FROM (${AGG_DEDUP_SQL}) a
+    ORDER BY a.listed_count DESC, a.updated_at DESC${lim}`;
   const stmt = db.prepare(sql);
   return (lim ? stmt.all(limit) : stmt.all()) as AggregatorRow[];
 }

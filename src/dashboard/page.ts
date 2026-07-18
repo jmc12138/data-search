@@ -150,7 +150,8 @@ export const DASHBOARD_HTML = `<!doctype html>
 <div class="topnav" id="topnav">
   <div class="nav-btn active" data-page="dashboard">看板</div>
   <div class="nav-btn" data-page="search">搜索</div>
-  <div class="nav-btn" data-page="crawl">爬取</div>
+  <!-- 功能变化：「爬取」页暂时隐藏（导航按钮不显示），代码保留。需要时恢复下行即可。
+  <div class="nav-btn" data-page="crawl">爬取</div> -->
 </div>
 <main>
 <section class="page active" id="page-dashboard">
@@ -210,6 +211,7 @@ export const DASHBOARD_HTML = `<!doctype html>
     <p class="note">聚合站 = 列出大量实例的目录/地图/接收机列表/论坛，可回灌 frontier 发现更多实例。</p>
     <div class="card"><div class="section-title" style="margin:0 0 10px">按类型</div><div class="bars" id="agByType"></div></div>
     <div class="toolbar"><input id="q-ag" placeholder="过滤域名…" oninput="filterTable('ag',this.value)"><a class="dl" href="/api/export?type=aggregator">⬇ 下载 CSV（全部聚合站）</a></div>
+    <p class="note">单击聚合站行展开 <b>flash 摘要</b>（做什么/聚合哪些软件/覆盖范围），双击弹出详情卡片。摘要在<b>爬取时自动生成</b>。</p>
     <div class="tbl-wrap"><table id="ag"><thead><tr>
       <th>域名</th><th>类型</th><th>列出数</th><th>聚合软件</th><th>URL</th><th>更新</th>
     </tr></thead><tbody></tbody></table></div>
@@ -267,7 +269,8 @@ export const DASHBOARD_HTML = `<!doctype html>
 </section>
 
 <!-- ===== 爬取页 ===== -->
-<section class="page" id="page-crawl">
+<!-- 功能变化：爬取页暂时隐藏（内联 style=display:none），代码/接口保留，需要时去掉 style 即可。 -->
+<section class="page" id="page-crawl" style="display:none">
   <div class="section-title">爬取 · 一个问题 → agentic 扩词 → Serper → 爬取入库</div>
   <p class="note">输入自然语言需求（如「水声和卫星相关的带网口的服务端」），系统自动扩展关键词、Serper 检索、爬取分类抽取并写入数据库。<b>同一时刻仅允许一个任务</b>，完成后可在「搜索」页检索新数据（先点重建索引）。</p>
   <div class="qbar">
@@ -490,8 +493,8 @@ function jobBadge(s){const m={done:'b-good',error:'b-bad',crawling:'b-accent',en
 // ===== 功能3：GitHub / 协议 摘要（内嵌看板软件页 & 协议页）=====
 const jarr=(j)=>{try{const a=JSON.parse(j||'[]');return Array.isArray(a)?a:[]}catch{return[]}};
 // 软件/协议表格分页：一次只加载一页，该页每行的摘要随页返回。
-const ghMap={}, protoMap={};
-const expandedSw=new Set(), expandedPr=new Set();
+const ghMap={}, protoMap={}, agMap={};
+const expandedSw=new Set(), expandedPr=new Set(), expandedAg=new Set();
 const pg={sw:{offset:0,limit:50,total:0,q:''},pr:{offset:0,limit:50,total:0,q:''}};
 async function loadPage(id){
   const p=pg[id];
@@ -539,6 +542,12 @@ async function fetchProto(canon){
     protoMap[canon]=r.row||null; }catch(e){ return null; }
   return protoMap[canon];
 }
+async function fetchAgg(u){
+  if(u in agMap) return agMap[u];
+  try{ const r=await(await fetch('/api/aggregator/get?url='+encodeURIComponent(u))).json();
+    agMap[u]=r.row||null; }catch(e){ return null; }
+  return agMap[u];
+}
 const portBadge=(v)=>v==1?'<span class="badge b-good">有网口</span>':(v==0?'<span class="badge">无网口</span>':'');
 const srcLabel=(s)=>({github_readme:'GitHub README',agentic_search:'联网搜索',github:'GitHub README',pages:'页面正文'}[s]||s);
 const srcBadge=(s)=>s?'<span class="badge '+(s==='github_readme'||s==='github'?'b-accent':'b-warn')+'">来源:'+esc(srcLabel(s))+'</span>':'';
@@ -580,6 +589,23 @@ function protoDetailHtml(canon){
     uses.map(u=>'<span class="badge">'+esc(u)+'</span>').join('')+
     (sw.length?'<span class="badge b-good">软件：'+esc(sw.join('、'))+'</span>':'')+'</div>';
 }
+function agDetailHtml(u){
+  const a=agMap[u];
+  if(!a||a.status!=='ok'||!a.summary) return '<span class="muted">暂无摘要 —— 下次爬取到该聚合站时会自动生成。</span>';
+  const sw=jarr(a.listsSoftware), cov=jarr(a.coverage);
+  let h='';
+  if(a.purpose) h+='<div class="gh-one"><b>'+esc(a.purpose)+'</b></div>';
+  h+='<div class="gh-sum">'+esc(a.summary)+'</div><div class="gh-meta">'+
+    (a.aggType?'<span class="badge b-pink">'+esc(a.aggType)+'</span>':'')+
+    sw.map(s=>'<span class="badge b-accent">'+esc(s)+'</span>').join('')+
+    cov.map(c=>'<span class="badge">'+esc(c)+'</span>').join('')+
+    (a.url?' '+link(a.url,'站点'):'')+'</div>';
+  return h;
+}
+const detailMaps={sw:ghMap,pr:protoMap,ag:agMap};
+const detailFetch={sw:fetchGh,pr:fetchProto,ag:fetchAgg};
+const detailHtml={sw:ghDetailHtml,pr:protoDetailHtml,ag:agDetailHtml};
+const expandedSets={sw:expandedSw,pr:expandedPr,ag:expandedAg};
 // 详情卡片（双击）
 async function openCard(tableId,canon){
   $('#modal-body').innerHTML='<h3>'+esc(canon)+'</h3><div class="muted">加载中…</div>';
@@ -605,6 +631,15 @@ async function openCard(tableId,canon){
       '<span class="kk">关键词</span><span>'+(esc(kw.join('、'))||dash)+'</span>'+
       '<span class="kk">来源/信心</span><span>'+(srcBadge(g.source)||dash)+' '+(g.confidence!=null?(Math.round(g.confidence*100)+'%'):'')+'</span></div>'+
       '<div class="msum">'+(esc(g.purpose||'')?('<b>'+esc(g.purpose)+'</b><br>'):'')+esc(g.summary||'暂无摘要')+'</div>';
+  }else if(tableId==='ag'){
+    const a=(await fetchAgg(canon))||{};
+    const sw=jarr(a.listsSoftware), cov=jarr(a.coverage);
+    html='<h3>'+esc(a.domain||canon)+'</h3><div class="kv">'+
+      '<span class="kk">类型</span><span>'+(esc(a.aggType||'')||dash)+'</span>'+
+      '<span class="kk">聚合软件</span><span>'+(esc(sw.join('、'))||dash)+'</span>'+
+      '<span class="kk">覆盖</span><span>'+(esc(cov.join('、'))||dash)+'</span>'+
+      '<span class="kk">URL</span><span>'+(a.url?link(a.url):dash)+'</span></div>'+
+      '<div class="msum">'+(esc(a.purpose||'')?('<b>'+esc(a.purpose)+'</b><br>'):'')+esc(a.summary||'暂无摘要')+'</div>';
   }else{
     const p=(await fetchProto(canon))||{};
     const bands=jarr(p.bands), uses=jarr(p.uses), sw=jarr(p.relatedSoftware);
@@ -625,18 +660,18 @@ function insertDetail(tableId,tr,canon){
   if(tr.nextElementSibling&&tr.nextElementSibling.classList.contains('detail-row'))return;
   const cols=tr.children.length;
   const dr=document.createElement('tr'); dr.className='detail-row'; dr.dataset.for=canon;
-  const cached=canon in (tableId==='sw'?ghMap:protoMap);
-  dr.innerHTML='<td colspan="'+cols+'">'+(cached?(tableId==='sw'?ghDetailHtml(canon):protoDetailHtml(canon)):'<span class="muted">加载中…</span>')+'</td>';
+  const cached=canon in detailMaps[tableId];
+  dr.innerHTML='<td colspan="'+cols+'">'+(cached?detailHtml[tableId](canon):'<span class="muted">加载中…</span>')+'</td>';
   tr.after(dr);
   if(!cached){
-    (tableId==='sw'?fetchGh(canon):fetchProto(canon)).then(()=>{
-      if(dr.isConnected) dr.innerHTML='<td colspan="'+cols+'">'+(tableId==='sw'?ghDetailHtml(canon):protoDetailHtml(canon))+'</td>';
+    detailFetch[tableId](canon).then(()=>{
+      if(dr.isConnected) dr.innerHTML='<td colspan="'+cols+'">'+detailHtml[tableId](canon)+'</td>';
     });
   }
 }
 function toggleDetail(tableId,tr){
   const canon=tr.dataset.canon; if(!canon)return;
-  const set=tableId==='sw'?expandedSw:expandedPr;
+  const set=expandedSets[tableId];
   const nx=tr.nextElementSibling;
   if(nx&&nx.classList.contains('detail-row')){ nx.remove(); set.delete(canon); return; }
   set.add(canon); insertDetail(tableId,tr,canon);
@@ -709,8 +744,10 @@ async function tick(){
   bars($('#agByType'),ag.byType,(r)=>r.aggType);
   fill('ag',s.aggregatorList.map(x=>{
     let ls='';try{ls=(JSON.parse(x.listsSoftware||'[]')||[]).join(', ')}catch{ls=x.listsSoftware||''}
-    return \`<tr><td><b>\${esc(x.domain||'')||dash}</b></td><td><span class="badge b-pink">\${esc(x.aggType||'?')}</span></td><td>\${num(x.listedCount)}</td><td title="\${esc(ls)}">\${esc(ls)||dash}</td><td>\${link(x.url)}</td><td class="muted">\${time(x.updatedAt)}</td></tr>\`;
+    const mk=x.hasSummary?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
+    return \`<tr data-canon="\${esc(x.url||'')}"><td><span class="muted">▸</span> <b>\${esc(x.domain||'')||dash}</b>\${mk}</td><td><span class="badge b-pink">\${esc(x.aggType||'?')}</span></td><td>\${num(x.listedCount)}</td><td title="\${esc(ls)}">\${esc(ls)||dash}</td><td>\${link(x.url)}</td><td class="muted">\${time(x.updatedAt)}</td></tr>\`;
   }),6);
+  bindRowInteract('ag'); reapplyDetails('ag',expandedAg);
 
   // 流水线
   bars($('#bySource'),s.frontierBySource,(r)=>r.source);
