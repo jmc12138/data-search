@@ -455,7 +455,8 @@ export async function runGithubEnrich(
       base.protocols_json = JSON.stringify(sum.supported_protocols);
       base.has_network_port = sum.has_network_service ? 1 : 0;
       base.default_ports_json = JSON.stringify(sum.default_ports);
-      base.category = sum.category || null;
+      // 落库前再兜一次归一化：即使调用方直接构造 GithubSummary（绕过 parseSummary），也保证是七类之一。
+      base.category = normalizeCategory(sum.category);
       base.deployment_json = JSON.stringify(sum.deployment);
       base.tech_stack_json = JSON.stringify(sum.tech_stack);
       base.hardware_json = JSON.stringify(sum.hardware);
