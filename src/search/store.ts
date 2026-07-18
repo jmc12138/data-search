@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { makeBgeEmbedder, cosineSim, type Embedder } from '../frontier/semantic.js';
+import { makeBgeEmbedder, type Embedder } from '../frontier/semantic.js';
 
 type DB = InstanceType<typeof Database>;
 
@@ -281,8 +281,75 @@ export async function getEmbedder(): Promise<Embedder | null> {
   return sharedEmbedder;
 }
 
+/* ---- 向量索引：扁平 Float32Array 矩阵 + 预算 L2 范数，检索时只做点积（比 number[][] 逐条重算范数快数倍）。 ---- */
+
+export interface VecMeta {
+  kind: SearchDoc['kind'];
+  ref: string;
+  title: string;
+  url: string | null;
+  body: string;
+}
+
+/** 常驻内存的向量索引：mat 为 n×dim 扁平矩阵，norms[i] 为第 i 条的向量模长（0 表示无效，检索时跳过）。 */
+export interface VecIndex {
+  metas: VecMeta[];
+  mat: Float32Array;
+  norms: Float32Array;
+  dim: number;
+  n: number;
+}
+
+function l2norm(v: ArrayLike<number>, len: number): number {
+  let s = 0;
+  for (let i = 0; i < len; i++) s += (v[i] as number) * (v[i] as number);
+  return Math.sqrt(s);
+}
+
+/** 由 (meta + 向量) 行构建扁平索引；一次性把各条向量拷进连续矩阵并预算范数。 */
+export function buildVecIndex(rows: Array<VecMeta & { vec: number[] }>): VecIndex {
+  const n = rows.length;
+  const dim = n ? rows[0].vec.length : 0;
+  const mat = new Float32Array(n * dim);
+  const norms = new Float32Array(n);
+  const metas: VecMeta[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = rows[i].vec;
+    const off = i * dim;
+    for (let j = 0; j < dim; j++) mat[off + j] = v[j] ?? 0;
+    norms[i] = l2norm(mat.subarray(off, off + dim), dim);
+    metas[i] = { kind: rows[i].kind, ref: rows[i].ref, title: rows[i].title, url: rows[i].url, body: rows[i].body };
+  }
+  return { metas, mat, norms, dim, n };
+}
+
+/** 单条余弦（映射到 0~1）；查询范数 qn 预算好传入，避免重复开方。norms[i]==0 记 0。 */
+function cosineAt(idx: VecIndex, qv: number[], qn: number, i: number): number {
+  if (idx.norms[i] === 0) return 0;
+  const off = i * idx.dim;
+  const m = Math.min(idx.dim, qv.length);
+  let dot = 0;
+  for (let j = 0; j < m; j++) dot += qv[j] * idx.mat[off + j];
+  return (dot / (qn * idx.norms[i]) + 1) / 2;
+}
+
+/** 纯函数：对索引做全量余弦检索 + kind 过滤 + topK（同步，供单测/回退路径）。 */
+export function searchVecIndex(idx: VecIndex, qv: number[], kind: string, limit: number): SearchHit[] {
+  const qn = l2norm(qv, qv.length);
+  if (!idx.n || qn === 0) return [];
+  const scored: SearchHit[] = [];
+  for (let i = 0; i < idx.n; i++) {
+    const meta = idx.metas[i];
+    if (kind && kind !== 'all' && meta.kind !== kind) continue;
+    if (idx.norms[i] === 0) continue;
+    scored.push({ ...meta, body: meta.body.slice(0, 300), score: cosineAt(idx, qv, qn, i) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit);
+}
+
 // 向量索引内存缓存：首次查询从库加载，reindex 后失效。
-let vecCache: { docs: Array<Omit<SearchDoc, 'body'> & { body: string }>; vecs: number[][] } | null = null;
+let vecCache: VecIndex | null = null;
 
 export async function rebuildVec(db: DB, docs: SearchDoc[]): Promise<number> {
   const embed = await getEmbedder();
@@ -305,38 +372,46 @@ export async function rebuildVec(db: DB, docs: SearchDoc[]): Promise<number> {
   return docs.length;
 }
 
-function loadVecCache(db: DB): { docs: Array<SearchDoc>; vecs: number[][] } {
-  if (vecCache) return vecCache as { docs: SearchDoc[]; vecs: number[][] };
+function loadVecCache(db: DB): VecIndex {
+  if (vecCache) return vecCache;
   ensureVecTable(db);
   const rows = db.prepare('SELECT kind,ref,title,url,body,vec FROM search_vec').all() as Array<Record<string, unknown>>;
-  const docs: SearchDoc[] = [];
-  const vecs: number[][] = [];
-  for (const r of rows) {
-    docs.push({
+  vecCache = buildVecIndex(
+    rows.map((r) => ({
       kind: nz(r.kind) as SearchDoc['kind'],
       ref: nz(r.ref),
       title: nz(r.title),
-      body: nz(r.body),
       url: (r.url as string) || null,
-    });
-    vecs.push(blobToFloats(r.vec as Buffer));
-  }
-  vecCache = { docs, vecs };
-  return vecCache as { docs: SearchDoc[]; vecs: number[][] };
+      body: nz(r.body),
+      vec: blobToFloats(r.vec as Buffer),
+    })),
+  );
+  return vecCache;
 }
+
+/** 单次向量扫描分块让出事件循环的块大小（保持 HTTP/定时器在长语料检索期间仍响应）。 */
+const VEC_SCAN_CHUNK = 2000;
 
 export async function vectorSearch(db: DB, q: string, kind: string, limit: number): Promise<SearchHit[]> {
   const embed = await getEmbedder();
   if (!embed) return [];
-  const cache = loadVecCache(db);
-  if (!cache.vecs.length) return [];
+  const idx = loadVecCache(db);
+  if (!idx.n) return [];
   const [qv] = await embed([q]);
   if (!qv) return [];
+  const qn = l2norm(qv, qv.length);
+  if (qn === 0) return [];
+  // 分块扫描：每块之间 setImmediate 让出，避免万级语料的同步点积卡住事件循环。
   const scored: SearchHit[] = [];
-  for (let i = 0; i < cache.docs.length; i++) {
-    const d = cache.docs[i];
-    if (kind && kind !== 'all' && d.kind !== kind) continue;
-    scored.push({ ...d, body: d.body.slice(0, 300), score: (cosineSim(qv, cache.vecs[i]) + 1) / 2 });
+  for (let s = 0; s < idx.n; s += VEC_SCAN_CHUNK) {
+    const e = Math.min(idx.n, s + VEC_SCAN_CHUNK);
+    for (let i = s; i < e; i++) {
+      const meta = idx.metas[i];
+      if (kind && kind !== 'all' && meta.kind !== kind) continue;
+      if (idx.norms[i] === 0) continue;
+      scored.push({ ...meta, body: meta.body.slice(0, 300), score: cosineAt(idx, qv, qn, i) });
+    }
+    if (e < idx.n) await new Promise((r) => setImmediate(r));
   }
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, limit);
