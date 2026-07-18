@@ -45,14 +45,17 @@ describe('runExtract 回灌 (线2 出口A+B)', () => {
     seedKeepPage(dbPath, 'https://host.example/page', bigText);
 
     const ext: PageExtraction = {
+      page_class: 'software',
+      relevance: 0.9,
       summary: 's',
       primary_topic: 't',
       language: 'en',
-      assets: [],
-      discovery: null,
-      mentioned_entities: [
-        { surface: 'ZzzNovelReceiver', canonical: 'ZzzNovelReceiver', kind: 'software', layer: null, role_in_page: 'subject', confidence: 0.9 },
+      software: [
+        { name: 'ZzzNovelReceiver', canonical: 'ZzzNovelReceiver', category: '其他', repo_url: null, homepage: null, vendor_or_org: null, license: null, lang: null, supported_protocols: [], runs_on_hardware: [], evidence: null },
       ],
+      protocols: [],
+      assets: [],
+      aggregator: null,
       related_urls: [
         { url: 'https://other.example/a', why: 'related' },
         { url: '/relative/b', why: 'relative link' },
@@ -78,7 +81,7 @@ describe('runExtract 回灌 (线2 出口A+B)', () => {
     expect(urls.every((u) => u.kind === 'related')).toBe(true);
     expect(urls.map((u) => u.url)).toContain('https://host.example/relative/b');
 
-    // 出口A：新实体 PhantomSDR → 2 个关键词
+    // 出口A：新实体 ZzzNovelReceiver → 2 个关键词（名本身 + "name online"）
     const ks = keywords.stats();
     expect(ks.pending).toBe(2);
     db.close();
@@ -89,9 +92,9 @@ describe('runExtract 回灌 (线2 出口A+B)', () => {
     const dbPath = join(dir, 'crawl.db');
     seedKeepPage(dbPath, 'https://host.example/page', bigText);
     const ext: PageExtraction = {
-      summary: 's', primary_topic: 't', language: 'en', assets: [],
-      discovery: null,
-      mentioned_entities: [{ surface: 'NewThing', canonical: 'NewThing', kind: 'software', layer: null, role_in_page: 'subject', confidence: 0.9 }],
+      page_class: 'software', relevance: 0.9, summary: 's', primary_topic: 't', language: 'en',
+      software: [{ name: 'NewThing', canonical: 'NewThing', category: '其他', repo_url: null, homepage: null, vendor_or_org: null, license: null, lang: null, supported_protocols: [], runs_on_hardware: [], evidence: null }],
+      protocols: [], assets: [], aggregator: null,
       related_urls: [{ url: 'https://x.example/a', why: null }],
       keywords: [], extraction_confidence: 0.9,
     };

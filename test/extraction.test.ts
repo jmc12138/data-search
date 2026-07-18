@@ -13,12 +13,15 @@ function db(): InstanceType<typeof Database> {
 }
 
 const baseExt = (over: Partial<PageExtraction> = {}): PageExtraction => ({
+  page_class: 'software',
+  relevance: 0.9,
   summary: 's',
   primary_topic: 't',
   language: 'en',
+  software: [],
+  protocols: [],
   assets: [],
-  discovery: null,
-  mentioned_entities: [],
+  aggregator: null,
   related_urls: [],
   keywords: [],
   extraction_confidence: 0.9,
@@ -29,13 +32,18 @@ describe('extraction schema', () => {
   it('宽松解析：缺字段补默认、坏枚举回落', () => {
     const p = parseExtraction({
       summary: 'hi',
-      assets: [{ name: 'KiwiSDR', asset_type: 'weird', online_status: 'nope', freq_bands: 'HF' }],
+      relevance: 5, // 越界
+      software: [{ name: 'OpenWebRX', category: 'weird', supported_protocols: 'HF' }],
+      assets: [{ software: 'KiwiSDR', endpoint: 'http://x:8073', online_status: 'nope', access: 'bad', freq_bands: 'HF' }],
       extraction_confidence: 5,
     });
     expect(p).not.toBeNull();
-    expect(p!.assets[0].asset_type).toBeNull();
+    expect(p!.software[0].category).toBe('其他'); // 坏枚举回落
+    expect(p!.software[0].supported_protocols).toEqual([]); // 非数组回落
     expect(p!.assets[0].online_status).toBe('unknown');
-    expect(p!.mentioned_entities).toEqual([]);
+    expect(p!.assets[0].access).toBe('unknown');
+    expect(p!.assets[0].freq_bands).toEqual([]);
+    expect(p!.relevance).toBe(0); // 越界回落
     expect(p!.extraction_confidence).toBe(0.5); // 越界回落
   });
 
@@ -94,12 +102,12 @@ describe('EntityRegistry 归并', () => {
     const before = reg.getEntity(entityIdOf('KiwiSDR', 'software'))!;
 
     const ext = baseExt({
-      mentioned_entities: [
-        { surface: 'KiwiSDR', canonical: 'KiwiSDR', kind: 'software', layer: '器', role_in_page: 'subject', confidence: 0.9 },
-        { surface: 'OpenWebRX', canonical: 'OpenWebRX', kind: 'software', layer: '器', role_in_page: 'mentioned', confidence: 0.8 },
+      software: [
+        { name: 'KiwiSDR', canonical: 'KiwiSDR', category: 'sdr_rx', repo_url: null, homepage: null, vendor_or_org: null, license: null, lang: null, supported_protocols: [], runs_on_hardware: [], evidence: null },
+        { name: 'OpenWebRX', canonical: 'OpenWebRX', category: 'sdr_rx', repo_url: null, homepage: null, vendor_or_org: null, license: null, lang: null, supported_protocols: [], runs_on_hardware: [], evidence: null },
       ],
       assets: [
-        { name: 'KiwiSDR', canonical: 'KiwiSDR', asset_type: 'instance', vendor_or_org: null, version: null, instance_url: 'http://sdr.example:8073', location: 'Berlin', freq_bands: ['HF'], online_status: 'online', evidence: null },
+        { software: 'KiwiSDR', endpoint: 'http://sdr.example:8073', host: null, port: null, ip: null, version: null, operator: null, location: 'Berlin', lat: null, lon: null, freq_bands: ['HF'], access: 'open', online_status: 'online', fingerprint: { title: null, favicon_hash: null, server: null, path_sig: null }, evidence: null },
       ],
     });
     const r = reg.saveExtraction('page1', ext, 'deepseek-v4-flash');

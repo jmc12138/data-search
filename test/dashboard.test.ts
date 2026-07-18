@@ -4,8 +4,6 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../src/storage/schema.js';
 import { buildSnapshot } from '../src/dashboard/data.js';
 import { handleRequest } from '../src/server.js';
-import { CandidateStore } from '../src/discovery/candidate-store.js';
-import { KeywordStore } from '../src/discovery/keyword-store.js';
 import { urlHash, normalizeUrl } from '../src/normalize.js';
 
 function freshDb(): InstanceType<typeof Database> {
@@ -51,33 +49,33 @@ describe('buildSnapshot', () => {
     const s = buildSnapshot(db);
     expect(s.pages).toMatchObject({ total: 0, ok: 0, keep: 0, extractionBacklog: 0 });
     expect(s.frontier.total).toBe(0);
-    expect(s.keywords.total).toBe(0);
-    expect(s.candidates.total).toBe(0);
-    expect(s.entities.total).toBe(0);
-    expect(s.recentPages).toEqual([]);
+    expect(s.extraction.total).toBe(0);
+    expect(s.software.total).toBe(0);
+    expect(s.protocols.total).toBe(0);
+    expect(s.assets.total).toBe(0);
+    expect(s.aggregators.total).toBe(0);
+    expect(s.softwareList).toEqual([]);
+    expect(s.protocolList).toEqual([]);
+    expect(s.assetList).toEqual([]);
+    expect(s.aggregatorList).toEqual([]);
     expect(typeof s.generatedAt).toBe('string');
     db.close();
   });
 
-  it('reflects populated queues and keep/backlog counts', () => {
+  it('reflects keep / extraction backlog counts', () => {
     const db = freshDb();
     seedPage(db, 'https://a.com/asset', 1, 0);
     seedPage(db, 'https://a.com/hub', 0, 1);
     seedPage(db, 'https://a.com/plain', 0, 0);
-    new KeywordStore(db).add([{ keyword: 'kiwisdr' }]);
-    new CandidateStore(db).add([{ url: 'https://x.com/1', kind: 'search' }, { url: 'https://y.com/2', kind: 'related' }]);
     const s = buildSnapshot(db);
     expect(s.pages.total).toBe(3);
+    expect(s.pages.ok).toBe(3);
     expect(s.pages.keep).toBe(2); // asset + discovery, 不含 plain
-    expect(s.pages.extractionBacklog).toBe(2);
-    expect(s.keywords.pending).toBe(1);
-    expect(s.candidates.pending).toBe(2);
-    expect(s.candidatesByKind.map((r) => r.kind).sort()).toEqual(['related', 'search']);
-    expect(s.recentPages.length).toBe(3);
+    expect(s.pages.extractionBacklog).toBe(2); // keep 页尚未抽取
     db.close();
   });
 
-  it('aggregates multi-provider labels deterministically (asset if any provider says so)', () => {
+  it('multi-provider labels: keep 页取 MAX 聚合（任一 provider 判资产即保留）', () => {
     const db = freshDb();
     const url = 'https://m.com/p';
     const norm = normalizeUrl(url);
@@ -90,8 +88,8 @@ describe('buildSnapshot', () => {
     db.prepare(`INSERT INTO page_labels (url_hash, provider, is_asset, is_discovery, role, model) VALUES (?, 'glm-5.2', 0, 0, 'other', 'glm-5.2')`).run(h);
     db.prepare(`INSERT INTO page_labels (url_hash, provider, is_asset, is_discovery, role, model) VALUES (?, 'deepseek-pro', 1, 0, 'asset', 'deepseek-pro')`).run(h);
     const s = buildSnapshot(db);
-    expect(s.recentPages.length).toBe(1);
-    expect(s.recentPages[0].isAsset).toBe(1);
+    expect(s.pages.total).toBe(1);
+    expect(s.pages.keep).toBe(1); // MAX(is_asset)=1 → 保留
     db.close();
   });
 });
@@ -103,7 +101,7 @@ describe('handleRequest', () => {
     handleRequest(db, ':memory:', req('GET', '/'), res as unknown as ServerResponse);
     expect(res.code).toBe(200);
     expect(res.headers['content-type']).toContain('text/html');
-    expect(res.body).toContain('发现引擎看板');
+    expect(res.body).toContain('资产发现看板');
     db.close();
   });
 
