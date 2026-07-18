@@ -505,10 +505,9 @@ async function loadPage(id){
   const rows=r.rows||[];
   if(id==='sw'){
     rows.forEach(x=>{ghMap[x.canonical]=x.summary||null;});
-    fill('sw',rows.map(x=>{const g=x.summary,ok=(g&&g.status==='ok');const mk=ok?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
-      // 与详情卡片同一数据源：卡片直接用 github_repos 行字段，这里同样优先取摘要行字段（存在即用），仅当摘要缺失该字段时用抽取的实体字段兜底
-      const vendor=(g&&g.vendor)||x.vendor, lang=(g&&g.language)||x.lang, repo=(g&&g.repoUrl)||x.repoUrl, home=(g&&g.homepage)||x.homepage, cat=(g&&g.category)||x.category;
-      return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(cat||'其他')}</span></td><td>\${esc(vendor||'')||dash}</td><td>\${esc(lang||'')||dash}</td><td>\${link(repo)}</td><td>\${link(home)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td></tr>\`}),8);
+    // 行内字段（仓库/主页/vendor/语言/类别）已由后端合并（摘要优先、实体兜底），与详情卡片同源，前端直接展示。
+    fill('sw',rows.map(x=>{const mk=x.hasSummary?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
+      return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${esc(x.lang||'')||dash}</td><td>\${link(x.repoUrl)}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td></tr>\`}),8);
     bindRowInteract('sw'); reapplyDetails('sw',expandedSw);
   }else{
     rows.forEach(x=>{protoMap[x.canonical]=x.summary||null;});

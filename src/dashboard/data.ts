@@ -36,6 +36,7 @@ export interface SoftwareRow {
   mentionCount: number;
   instanceCount: number;
   needsReview: number;
+  hasSummary: number; // 是否有成功摘要（github_repos.status='ok'）
 }
 
 export interface ProtocolSummary {
@@ -156,9 +157,10 @@ function softwareSummary(db: DB): SoftwareSummary {
   const needsReview = (
     db.prepare("SELECT COUNT(*) c FROM entities WHERE kind='software' AND needs_review=1").get() as { c: number }
   ).c;
+  // 「带仓库」按合并后的最终仓库口径统计（摘要仓库优先、实体兜底），与表格一致。
   const withRepo = (
     db
-      .prepare("SELECT COUNT(*) c FROM entities WHERE kind='software' AND repo_url IS NOT NULL AND repo_url<>''")
+      .prepare(`SELECT COUNT(*) c FROM (${softwareSelectSql(db, `e.kind='software'`)}) WHERE repoUrl IS NOT NULL AND repoUrl<>''`)
       .get() as { c: number }
   ).c;
   const byCategory = db
@@ -169,14 +171,47 @@ function softwareSummary(db: DB): SoftwareSummary {
   return { total, needsReview, withRepo, byCategory };
 }
 
+function tableExists(db: DB, name: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name) != null;
+}
+
+/**
+ * 软件最终字段的唯一合并点：摘要行（github_repos，每个 canonical 取一条、优先 status='ok'，
+ * 与详情卡片的 githubGet 同一取行规则）字段优先，摘要缺失该字段时用 entities 抽取字段兜底。
+ * 表格分页、全量列表、CSV 导出都走这里，保证各出口数据一致。
+ */
+function softwareSelectSql(db: DB, where: string): string {
+  if (!tableExists(db, 'github_repos')) {
+    return `SELECT canonical, category, repo_url AS repoUrl, homepage, vendor_or_org AS vendor,
+              license, lang, mention_count AS mentionCount, instance_count AS instanceCount,
+              needs_review AS needsReview, 0 AS hasSummary
+       FROM entities e WHERE ${where}`;
+  }
+  return `SELECT e.canonical,
+            COALESCE(NULLIF(g.category,''), e.category) AS category,
+            COALESCE(NULLIF(g.repo_url,''), e.repo_url) AS repoUrl,
+            COALESCE(NULLIF(g.homepage,''), e.homepage) AS homepage,
+            COALESCE(NULLIF(g.vendor,''), e.vendor_or_org) AS vendor,
+            COALESCE(NULLIF(g.license,''), e.license) AS license,
+            COALESCE(NULLIF(g.language,''), e.lang) AS lang,
+            e.mention_count AS mentionCount, e.instance_count AS instanceCount,
+            e.needs_review AS needsReview,
+            COALESCE(g.ok, 0) AS hasSummary
+       FROM entities e
+       LEFT JOIN (
+         SELECT canonical, repo_url, homepage, vendor, license, language, category, (status='ok') AS ok FROM (
+           SELECT *, ROW_NUMBER() OVER (PARTITION BY canonical ORDER BY (status='ok') DESC) rn
+           FROM github_repos
+         ) WHERE rn=1
+       ) g ON g.canonical = e.canonical
+       WHERE ${where}`;
+}
+
 function softwareList(db: DB, limit: number): SoftwareRow[] {
   const lim = limit > 0 ? ' LIMIT ?' : '';
   const stmt = db.prepare(
-    `SELECT canonical, category, repo_url AS repoUrl, homepage, vendor_or_org AS vendor,
-            license, lang, mention_count AS mentionCount, instance_count AS instanceCount,
-            needs_review AS needsReview
-     FROM entities WHERE kind='software'
-     ORDER BY mention_count DESC, instance_count DESC${lim}`,
+    `${softwareSelectSql(db, `e.kind='software'`)}
+     ORDER BY e.mention_count DESC, e.instance_count DESC${lim}`,
   );
   return (lim ? stmt.all(limit) : stmt.all()) as SoftwareRow[];
 }
@@ -184,16 +219,15 @@ function softwareList(db: DB, limit: number): SoftwareRow[] {
 /** 软件列表分页（看板表格每次只加载一页），支持名称/vendor 过滤。 */
 export function softwarePage(db: DB, opts: { offset: number; limit: number; q?: string }): { rows: SoftwareRow[]; total: number } {
   const q = (opts.q ?? '').trim();
-  const where = q ? `kind='software' AND (canonical LIKE ? OR vendor_or_org LIKE ?)` : `kind='software'`;
+  const where = q ? `e.kind='software' AND (e.canonical LIKE ? OR e.vendor_or_org LIKE ?)` : `e.kind='software'`;
   const params: Array<string | number> = q ? [`%${q}%`, `%${q}%`] : [];
-  const total = (db.prepare(`SELECT COUNT(*) c FROM entities WHERE ${where}`).get(...params) as { c: number }).c;
+  const total = (
+    db.prepare(`SELECT COUNT(*) c FROM entities e WHERE ${where}`).get(...params) as { c: number }
+  ).c;
   const rows = db
     .prepare(
-      `SELECT canonical, category, repo_url AS repoUrl, homepage, vendor_or_org AS vendor,
-              license, lang, mention_count AS mentionCount, instance_count AS instanceCount,
-              needs_review AS needsReview
-       FROM entities WHERE ${where}
-       ORDER BY mention_count DESC, instance_count DESC LIMIT ? OFFSET ?`,
+      `${softwareSelectSql(db, where)}
+       ORDER BY e.mention_count DESC, e.instance_count DESC LIMIT ? OFFSET ?`,
     )
     .all(...params, opts.limit, opts.offset) as SoftwareRow[];
   return { rows, total };
