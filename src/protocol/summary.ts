@@ -177,13 +177,20 @@ export interface ProtoRow {
   fetchedAt: string | null;
 }
 
+const PROTO_ROW_SELECT = `SELECT canonical, purpose, category, bands_json AS bands, uses_json AS uses,
+            related_software_json AS relatedSoftware, summary_text AS summary, status, fetched_at AS fetchedAt
+     FROM protocol_summaries`;
+
 export function protocolList(db: DB, limit: number): ProtoRow[] {
   ensureProtocolTable(db);
   const lim = limit > 0 ? ' LIMIT ?' : '';
-  const stmt = db.prepare(
-    `SELECT canonical, purpose, category, bands_json AS bands, uses_json AS uses,
-            related_software_json AS relatedSoftware, summary_text AS summary, status, fetched_at AS fetchedAt
-     FROM protocol_summaries ORDER BY (status='ok') DESC, fetched_at DESC${lim}`,
-  );
+  const stmt = db.prepare(`${PROTO_ROW_SELECT} ORDER BY (status='ok') DESC, fetched_at DESC${lim}`);
   return (lim ? stmt.all(limit) : stmt.all()) as ProtoRow[];
+}
+
+/** 单条协议摘要（看板展开行按需加载）。 */
+export function protocolGet(db: DB, canonical: string): ProtoRow | null {
+  ensureProtocolTable(db);
+  const row = db.prepare(`${PROTO_ROW_SELECT} WHERE canonical=? ORDER BY (status='ok') DESC LIMIT 1`).get(canonical);
+  return (row as ProtoRow | undefined) ?? null;
 }

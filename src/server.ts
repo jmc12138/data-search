@@ -6,7 +6,7 @@ import { settings } from './config.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
-import { buildSnapshot, exportCsv, type ExportType } from './dashboard/data.js';
+import { buildSnapshot, exportCsv, softwarePage, protocolPage, type ExportType } from './dashboard/data.js';
 import { DASHBOARD_HTML } from './dashboard/page.js';
 import {
   keywordSearch,
@@ -19,8 +19,8 @@ import {
 } from './search/store.js';
 import { hybridSearch, agenticSearch } from './search/agent.js';
 import { startCrawlJob, activeJob, listJobs, jobLogTail, jobProgress, ensureJobTable } from './crawl-job.js';
-import { runGithubEnrich, githubStats, githubList, ensureGithubTable, type EnrichStats } from './github/enrich.js';
-import { runProtocolSummarize, protocolStats, protocolList, ensureProtocolTable, type ProtoStats } from './protocol/summary.js';
+import { runGithubEnrich, githubStats, githubList, githubGet, ensureGithubTable, type EnrichStats } from './github/enrich.js';
+import { runProtocolSummarize, protocolStats, protocolList, protocolGet, ensureProtocolTable, type ProtoStats } from './protocol/summary.js';
 
 const EXPORT_TYPES: ExportType[] = ['software', 'protocol', 'asset', 'aggregator'];
 const SEARCH_KINDS = new Set(['all', 'software', 'protocol', 'asset', 'aggregator', 'page', 'github']);
@@ -361,6 +361,46 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     }
     return;
   }
+  // 分页：一次只返回一页软件/协议，附带该页每行的摘要。
+  if (method === 'GET' && url.pathname === '/api/software/page') {
+    try {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+      const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+      const q = url.searchParams.get('q') ?? '';
+      const page = softwarePage(db, { offset, limit, q });
+      const rows = page.rows.map((r) => ({ ...r, summary: githubGet(db, r.canonical) }));
+      sendJson(res, 200, { rows, total: page.total, offset, limit });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/protocol/page') {
+    try {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+      const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+      const q = url.searchParams.get('q') ?? '';
+      const page = protocolPage(db, { offset, limit, q });
+      const rows = page.rows.map((r) => ({ ...r, summary: protocolGet(db, r.canonical) }));
+      sendJson(res, 200, { rows, total: page.total, offset, limit });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/github/get') {
+    const canonical = url.searchParams.get('canonical') ?? '';
+    if (!canonical) {
+      sendJson(res, 400, { error: '缺 canonical 参数' });
+      return;
+    }
+    try {
+      sendJson(res, 200, { row: githubGet(db, canonical) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
 
   // ---------- 协议摘要 ----------
   if (method === 'POST' && url.pathname === '/api/protocol/summarize') {
@@ -388,6 +428,19 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       const limit = Math.min(100000, Math.max(1, Number(url.searchParams.get('limit')) || 1000));
       sendJson(res, 200, { list: protocolList(db, limit), stats: protocolStats(db) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/protocol/get') {
+    const canonical = url.searchParams.get('canonical') ?? '';
+    if (!canonical) {
+      sendJson(res, 400, { error: '缺 canonical 参数' });
+      return;
+    }
+    try {
+      sendJson(res, 200, { row: protocolGet(db, canonical) });
     } catch (e) {
       sendJson(res, 500, { error: (e as Error).message });
     }

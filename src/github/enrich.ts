@@ -589,16 +589,23 @@ export interface GithubRow {
   confidence: number | null;
 }
 
-export function githubList(db: DB, limit: number): GithubRow[] {
-  ensureGithubTable(db);
-  const lim = limit > 0 ? ' LIMIT ?' : '';
-  const stmt = db.prepare(
-    `SELECT canonical, repo_url AS repoUrl, language, has_network_port AS hasNetworkPort,
+const GITHUB_ROW_SELECT = `SELECT canonical, repo_url AS repoUrl, language, has_network_port AS hasNetworkPort,
             protocols_json AS protocols, default_ports_json AS defaultPorts,
             purpose, summary_text AS summary, status, source, fetched_at AS fetchedAt,
             category, deployment_json AS deployment, tech_stack_json AS techStack, hardware_json AS hardware,
             license, homepage, vendor, stars, last_active AS lastActive, keywords_json AS keywords, confidence
-     FROM github_repos ORDER BY (status='ok') DESC, has_network_port DESC, fetched_at DESC${lim}`,
-  );
+     FROM github_repos`;
+
+export function githubList(db: DB, limit: number): GithubRow[] {
+  ensureGithubTable(db);
+  const lim = limit > 0 ? ' LIMIT ?' : '';
+  const stmt = db.prepare(`${GITHUB_ROW_SELECT} ORDER BY (status='ok') DESC, has_network_port DESC, fetched_at DESC${lim}`);
   return (lim ? stmt.all(limit) : stmt.all()) as GithubRow[];
+}
+
+/** 单条软件摘要（看板展开行按需加载）。 */
+export function githubGet(db: DB, canonical: string): GithubRow | null {
+  ensureGithubTable(db);
+  const row = db.prepare(`${GITHUB_ROW_SELECT} WHERE canonical=? ORDER BY (status='ok') DESC LIMIT 1`).get(canonical);
+  return (row as GithubRow | undefined) ?? null;
 }

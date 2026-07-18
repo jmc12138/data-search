@@ -180,6 +180,24 @@ function softwareList(db: DB, limit: number): SoftwareRow[] {
   return (lim ? stmt.all(limit) : stmt.all()) as SoftwareRow[];
 }
 
+/** 软件列表分页（看板表格每次只加载一页），支持名称/vendor 过滤。 */
+export function softwarePage(db: DB, opts: { offset: number; limit: number; q?: string }): { rows: SoftwareRow[]; total: number } {
+  const q = (opts.q ?? '').trim();
+  const where = q ? `kind='software' AND (canonical LIKE ? OR vendor_or_org LIKE ?)` : `kind='software'`;
+  const params: Array<string | number> = q ? [`%${q}%`, `%${q}%`] : [];
+  const total = (db.prepare(`SELECT COUNT(*) c FROM entities WHERE ${where}`).get(...params) as { c: number }).c;
+  const rows = db
+    .prepare(
+      `SELECT canonical, category, repo_url AS repoUrl, homepage, vendor_or_org AS vendor,
+              license, lang, mention_count AS mentionCount, instance_count AS instanceCount,
+              needs_review AS needsReview
+       FROM entities WHERE ${where}
+       ORDER BY mention_count DESC, instance_count DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...params, opts.limit, opts.offset) as SoftwareRow[];
+  return { rows, total };
+}
+
 function protocolSummary(db: DB): ProtocolSummary {
   const total = (db.prepare("SELECT COUNT(*) c FROM entities WHERE kind='protocol'").get() as { c: number }).c;
   const byCategory = db
@@ -198,6 +216,22 @@ function protocolList(db: DB, limit: number): ProtocolRow[] {
      ORDER BY mention_count DESC${lim}`,
   );
   return (lim ? stmt.all(limit) : stmt.all()) as ProtocolRow[];
+}
+
+/** 协议列表分页。 */
+export function protocolPage(db: DB, opts: { offset: number; limit: number; q?: string }): { rows: ProtocolRow[]; total: number } {
+  const q = (opts.q ?? '').trim();
+  const where = q ? `kind='protocol' AND canonical LIKE ?` : `kind='protocol'`;
+  const params: Array<string | number> = q ? [`%${q}%`] : [];
+  const total = (db.prepare(`SELECT COUNT(*) c FROM entities WHERE ${where}`).get(...params) as { c: number }).c;
+  const rows = db
+    .prepare(
+      `SELECT canonical, category, mention_count AS mentionCount
+       FROM entities WHERE ${where}
+       ORDER BY mention_count DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...params, opts.limit, opts.offset) as ProtocolRow[];
+  return { rows, total };
 }
 
 // 去重键：去掉 query 串与结尾斜杠（同一端点 http://h:p/ 与 http://h:p/?x 视为一条）。
