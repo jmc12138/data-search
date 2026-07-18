@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { makeBgeEmbedder, type Embedder } from '../frontier/semantic.js';
 
@@ -351,25 +352,85 @@ export function searchVecIndex(idx: VecIndex, qv: number[], kind: string, limit:
 // 向量索引内存缓存：首次查询从库加载，reindex 后失效。
 let vecCache: VecIndex | null = null;
 
+/** 嵌入用的文本（与历史行为一致：title+body 截断）。 */
+function embedText(d: SearchDoc): string {
+  return (d.title + ' ' + d.body).slice(0, EMBED_BODY_MAX);
+}
+
+/** 文档内容指纹：嵌入文本不变则向量不变，reindex 时据此跳过重嵌。 */
+export function docHash(d: SearchDoc): string {
+  return createHash('sha1').update(embedText(d)).digest('hex');
+}
+
+function ensureVecHashColumn(db: DB): void {
+  const cols = db.prepare('PRAGMA table_info(search_vec)').all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'hash')) db.exec('ALTER TABLE search_vec ADD COLUMN hash TEXT');
+}
+
+export interface VecExistingRow {
+  id: number;
+  kind: string;
+  ref: string;
+  hash: string | null;
+}
+
+export interface VecReindexPlan {
+  toDelete: number[]; // 库中已不存在于新语料的行（含同 key 重复行）
+  toEmbed: Array<{ doc: SearchDoc; hash: string; oldId: number | null }>; // 新增/内容变更，需重嵌
+  total: number; // 去重后语料总数
+}
+
+/** 纯函数：比对库中现有 (kind,ref,hash) 与新语料，算出增量 reindex 计划（只重嵌变更条目）。 */
+export function planVecReindex(existing: VecExistingRow[], docs: SearchDoc[]): VecReindexPlan {
+  const key = (kind: string, ref: string): string => kind + '\u0000' + ref;
+  const byKey = new Map<string, SearchDoc>();
+  for (const d of docs) byKey.set(key(d.kind, d.ref), d);
+  const toDelete: number[] = [];
+  const oldByKey = new Map<string, VecExistingRow>();
+  for (const r of existing) {
+    const k = key(r.kind, r.ref);
+    const dup = oldByKey.get(k);
+    if (dup) toDelete.push(dup.id); // 同 key 重复行：保留最后一条，其余删除
+    oldByKey.set(k, r);
+    if (!byKey.has(k)) toDelete.push(r.id);
+  }
+  const toEmbed: VecReindexPlan['toEmbed'] = [];
+  for (const [k, d] of byKey) {
+    const h = docHash(d);
+    const old = oldByKey.get(k);
+    if (!old || old.hash !== h) toEmbed.push({ doc: d, hash: h, oldId: old ? old.id : null });
+  }
+  return { toDelete, toEmbed, total: byKey.size };
+}
+
+/** 增量重建向量索引：只对新增/内容变更的文档重跑 BGE 嵌入，未变条目直接复用库中向量（日常 reindex 从分钟级降到秒级）。 */
 export async function rebuildVec(db: DB, docs: SearchDoc[]): Promise<number> {
   const embed = await getEmbedder();
   if (!embed) throw new Error('BGE embedder 不可用，无法建向量索引');
   ensureVecTable(db);
-  const texts = docs.map((d) => (d.title + ' ' + d.body).slice(0, EMBED_BODY_MAX));
+  ensureVecHashColumn(db);
+  const existing = db.prepare('SELECT id, kind, ref, hash FROM search_vec').all() as VecExistingRow[];
+  const plan = planVecReindex(existing, docs);
   const vecs: number[][] = [];
   const BATCH = 64;
-  for (let i = 0; i < texts.length; i += BATCH) {
-    const part = await embed(texts.slice(i, i + BATCH));
+  for (let i = 0; i < plan.toEmbed.length; i += BATCH) {
+    const part = await embed(plan.toEmbed.slice(i, i + BATCH).map((t) => embedText(t.doc)));
     vecs.push(...part);
   }
   const tx = db.transaction(() => {
-    db.prepare('DELETE FROM search_vec').run();
-    const ins = db.prepare('INSERT INTO search_vec(kind,ref,title,url,body,vec,dim) VALUES (?,?,?,?,?,?,?)');
-    docs.forEach((d, i) => ins.run(d.kind, d.ref, d.title, d.url, d.body.slice(0, 500), floatsToBlob(vecs[i]), vecs[i].length));
+    const del = db.prepare('DELETE FROM search_vec WHERE id = ?');
+    for (const id of plan.toDelete) del.run(id);
+    const upd = db.prepare('UPDATE search_vec SET title=?,url=?,body=?,vec=?,dim=?,hash=? WHERE id=?');
+    const ins = db.prepare('INSERT INTO search_vec(kind,ref,title,url,body,vec,dim,hash) VALUES (?,?,?,?,?,?,?,?)');
+    plan.toEmbed.forEach((t, i) => {
+      const blob = floatsToBlob(vecs[i]);
+      if (t.oldId != null) upd.run(t.doc.title, t.doc.url, t.doc.body.slice(0, 500), blob, vecs[i].length, t.hash, t.oldId);
+      else ins.run(t.doc.kind, t.doc.ref, t.doc.title, t.doc.url, t.doc.body.slice(0, 500), blob, vecs[i].length, t.hash);
+    });
   });
   tx();
   vecCache = null;
-  return docs.length;
+  return plan.total;
 }
 
 function loadVecCache(db: DB): VecIndex {

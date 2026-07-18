@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildVecIndex, searchVecIndex, type VecMeta } from '../src/search/store.js';
+import { buildVecIndex, searchVecIndex, planVecReindex, docHash, type VecMeta, type SearchDoc } from '../src/search/store.js';
 
 function row(kind: VecMeta['kind'], ref: string, vec: number[]): VecMeta & { vec: number[] } {
   return { kind, ref, title: ref, url: null, body: `body-${ref}`, vec };
@@ -60,5 +60,55 @@ describe('searchVecIndex', () => {
   it('body 截断到 300 字', () => {
     const long = buildVecIndex([{ kind: 'page', ref: 'p', title: 't', url: null, body: 'x'.repeat(500), vec: [1, 0] }]);
     expect(searchVecIndex(long, [1, 0], 'all', 10)[0].body.length).toBe(300);
+  });
+});
+
+function doc(kind: SearchDoc['kind'], ref: string, body: string): SearchDoc {
+  return { kind, ref, title: ref, body, url: null };
+}
+
+describe('planVecReindex（增量索引计划）', () => {
+  it('内容未变的条目不重嵌', () => {
+    const d = doc('software', 'a', 'hello');
+    const plan = planVecReindex([{ id: 1, kind: 'software', ref: 'a', hash: docHash(d) }], [d]);
+    expect(plan.toEmbed).toEqual([]);
+    expect(plan.toDelete).toEqual([]);
+    expect(plan.total).toBe(1);
+  });
+
+  it('内容变更的条目重嵌并复用原行 id', () => {
+    const d = doc('software', 'a', 'changed');
+    const plan = planVecReindex([{ id: 7, kind: 'software', ref: 'a', hash: 'stale' }], [d]);
+    expect(plan.toEmbed).toHaveLength(1);
+    expect(plan.toEmbed[0].oldId).toBe(7);
+    expect(plan.toEmbed[0].hash).toBe(docHash(d));
+  });
+
+  it('新增条目插入（oldId 为 null），消失条目删除', () => {
+    const d = doc('protocol', 'new', 'x');
+    const plan = planVecReindex([{ id: 3, kind: 'software', ref: 'gone', hash: 'h' }], [d]);
+    expect(plan.toEmbed[0].oldId).toBeNull();
+    expect(plan.toDelete).toEqual([3]);
+  });
+
+  it('legacy 行（hash 为 null）视为变更重嵌一次', () => {
+    const d = doc('software', 'a', 'hello');
+    const plan = planVecReindex([{ id: 1, kind: 'software', ref: 'a', hash: null }], [d]);
+    expect(plan.toEmbed).toHaveLength(1);
+    expect(plan.toEmbed[0].oldId).toBe(1);
+  });
+
+  it('库中同 key 重复行只保留最后一条，其余删除', () => {
+    const d = doc('software', 'a', 'hello');
+    const h = docHash(d);
+    const plan = planVecReindex(
+      [
+        { id: 1, kind: 'software', ref: 'a', hash: h },
+        { id: 2, kind: 'software', ref: 'a', hash: h },
+      ],
+      [d],
+    );
+    expect(plan.toDelete).toEqual([1]);
+    expect(plan.toEmbed).toEqual([]);
   });
 });
