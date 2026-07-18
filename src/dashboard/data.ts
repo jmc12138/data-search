@@ -1,48 +1,8 @@
 import type Database from 'better-sqlite3';
 import { FrontierStore, type FrontierStats, type FrontierSource } from '../frontier/frontier-store.js';
 import { MetricsStore, type CrawlRunRecord } from '../crawl/metrics-store.js';
-import { CandidateStore, type CandidateStats } from '../discovery/candidate-store.js';
-import { KeywordStore, type KeywordStats } from '../discovery/keyword-store.js';
 
 type DB = InstanceType<typeof Database>;
-
-export interface EntitySummary {
-  total: number;
-  needsReview: number;
-  instances: number;
-  byKind: Array<{ kind: string; count: number }>;
-}
-
-export interface RecentEntity {
-  canonical: string;
-  kind: string;
-  layer: string | null;
-  mentionCount: number;
-  instanceCount: number;
-  needsReview: number;
-  updatedAt: string | null;
-}
-
-export interface RecentPage {
-  url: string;
-  domain: string | null;
-  status: string;
-  isAsset: number | null;
-  isDiscovery: number | null;
-  role: string | null;
-  source: string | null;
-  extracted: number;
-  fetchedAt: string;
-}
-
-export interface RecentCandidate {
-  url: string;
-  kind: string;
-  origin: string | null;
-  status: string;
-  score: number | null;
-  createdAt: string;
-}
 
 export interface PageTotals {
   total: number;
@@ -51,19 +11,94 @@ export interface PageTotals {
   extractionBacklog: number;
 }
 
+export interface ExtractionSummary {
+  total: number; // 已抽取页数
+  relevantAbove: number; // relevance >= 阈值
+  relevantBelow: number; // relevance < 阈值（只留记录，不建实体）
+  minRelevance: number;
+  byClass: Array<{ pageClass: string; count: number }>;
+}
+
+export interface SoftwareSummary {
+  total: number;
+  needsReview: number;
+  withRepo: number;
+  byCategory: Array<{ category: string; count: number }>;
+}
+export interface SoftwareRow {
+  canonical: string;
+  category: string | null;
+  repoUrl: string | null;
+  homepage: string | null;
+  vendor: string | null;
+  license: string | null;
+  lang: string | null;
+  mentionCount: number;
+  instanceCount: number;
+  needsReview: number;
+}
+
+export interface ProtocolSummary {
+  total: number;
+  byCategory: Array<{ category: string; count: number }>;
+}
+export interface ProtocolRow {
+  canonical: string;
+  category: string | null;
+  mentionCount: number;
+}
+
+export interface AssetSummary {
+  total: number;
+  online: number;
+  offline: number;
+  unknown: number;
+  withPort: number;
+  withIp: number;
+  bySoftware: Array<{ software: string; count: number }>;
+}
+export interface AssetRow {
+  software: string | null;
+  url: string | null;
+  host: string | null;
+  port: number | null;
+  ip: string | null;
+  version: string | null;
+  operator: string | null;
+  location: string | null;
+  access: string | null;
+  onlineStatus: string | null;
+  updatedAt: string | null;
+}
+
+export interface AggregatorSummary {
+  total: number;
+  byType: Array<{ aggType: string; count: number }>;
+}
+export interface AggregatorRow {
+  url: string | null;
+  domain: string | null;
+  aggType: string | null;
+  listedCount: number;
+  listsSoftware: string | null; // JSON 数组文本
+  updatedAt: string | null;
+}
+
 export interface DashboardSnapshot {
   generatedAt: string;
   frontier: FrontierStats;
   frontierBySource: Array<{ source: FrontierSource; count: number }>;
   pages: PageTotals;
-  keywords: KeywordStats;
-  candidates: CandidateStats;
-  candidatesByKind: Array<{ kind: string; count: number }>;
-  entities: EntitySummary;
+  extraction: ExtractionSummary;
+  software: SoftwareSummary;
+  protocols: ProtocolSummary;
+  assets: AssetSummary;
+  aggregators: AggregatorSummary;
+  softwareList: SoftwareRow[];
+  protocolList: ProtocolRow[];
+  assetList: AssetRow[];
+  aggregatorList: AggregatorRow[];
   runs: CrawlRunRecord[];
-  recentEntities: RecentEntity[];
-  recentPages: RecentPage[];
-  recentCandidates: RecentCandidate[];
 }
 
 function frontierBySource(db: DB): Array<{ source: FrontierSource; count: number }> {
@@ -97,75 +132,215 @@ function pageTotals(db: DB): PageTotals {
   return { total, ok, keep, extractionBacklog };
 }
 
-function entitySummary(db: DB): EntitySummary {
-  const total = (db.prepare('SELECT COUNT(*) c FROM entities').get() as { c: number }).c;
-  const needsReview = (db.prepare('SELECT COUNT(*) c FROM entities WHERE needs_review = 1').get() as { c: number }).c;
-  const instances = (db.prepare('SELECT COUNT(*) c FROM asset_instances').get() as { c: number }).c;
-  const byKind = db
-    .prepare('SELECT kind, COUNT(*) count FROM entities GROUP BY kind ORDER BY count DESC')
-    .all() as Array<{ kind: string; count: number }>;
-  return { total, needsReview, instances, byKind };
-}
-
-function recentEntities(db: DB, limit: number): RecentEntity[] {
-  return db
+function extractionSummary(db: DB, minRelevance: number): ExtractionSummary {
+  const total = (db.prepare('SELECT COUNT(*) c FROM page_extractions').get() as { c: number }).c;
+  const relevantAbove = (
+    db.prepare('SELECT COUNT(*) c FROM page_extractions WHERE relevance >= ?').get(minRelevance) as { c: number }
+  ).c;
+  const relevantBelow = (
+    db
+      .prepare('SELECT COUNT(*) c FROM page_extractions WHERE relevance IS NOT NULL AND relevance < ?')
+      .get(minRelevance) as { c: number }
+  ).c;
+  const byClass = db
     .prepare(
-      `SELECT canonical, kind, layer, mention_count AS mentionCount, instance_count AS instanceCount,
-              needs_review AS needsReview, updated_at AS updatedAt
-       FROM entities ORDER BY updated_at DESC LIMIT ?`,
+      "SELECT COALESCE(page_class,'?') pageClass, COUNT(*) count FROM page_extractions GROUP BY page_class ORDER BY count DESC",
     )
-    .all(limit) as RecentEntity[];
+    .all() as Array<{ pageClass: string; count: number }>;
+  return { total, relevantAbove, relevantBelow, minRelevance, byClass };
 }
 
-function recentPages(db: DB, limit: number): RecentPage[] {
-  return db
+function softwareSummary(db: DB): SoftwareSummary {
+  const total = (db.prepare("SELECT COUNT(*) c FROM entities WHERE kind='software'").get() as { c: number }).c;
+  const needsReview = (
+    db.prepare("SELECT COUNT(*) c FROM entities WHERE kind='software' AND needs_review=1").get() as { c: number }
+  ).c;
+  const withRepo = (
+    db
+      .prepare("SELECT COUNT(*) c FROM entities WHERE kind='software' AND repo_url IS NOT NULL AND repo_url<>''")
+      .get() as { c: number }
+  ).c;
+  const byCategory = db
     .prepare(
-      // 一个 url_hash 可能有多条 page_labels（每 provider 一行），用 MAX 聚合成确定值：
-      // 任一 provider 判 asset/discovery 即记为 1，避免裸列取到不确定行。
-      // 先取最近 N 页再 JOIN，避免全表 GROUP BY。
-      `SELECT p.url AS url, p.domain AS domain, p.status AS status,
-              MAX(l.is_asset) AS isAsset, MAX(l.is_discovery) AS isDiscovery, MAX(l.role) AS role,
-              MAX(f.source) AS source,
-              MAX(CASE WHEN e.url_hash IS NULL THEN 0 ELSE 1 END) AS extracted,
-              p.fetched_at AS fetchedAt
-       FROM (SELECT url_hash, url, domain, status, fetched_at
-             FROM pages ORDER BY fetched_at DESC LIMIT ?) p
-       LEFT JOIN page_labels l ON l.url_hash = p.url_hash
-       LEFT JOIN crawl_frontier f ON f.url_hash = p.url_hash
-       LEFT JOIN page_extractions e ON e.url_hash = p.url_hash
-       GROUP BY p.url_hash
-       ORDER BY p.fetched_at DESC`,
+      "SELECT COALESCE(category,'其他') category, COUNT(*) count FROM entities WHERE kind='software' GROUP BY COALESCE(category,'其他') ORDER BY count DESC",
     )
-    .all(limit) as RecentPage[];
+    .all() as Array<{ category: string; count: number }>;
+  return { total, needsReview, withRepo, byCategory };
 }
 
-function recentCandidates(db: DB, limit: number): RecentCandidate[] {
-  return db
+function softwareList(db: DB, limit: number): SoftwareRow[] {
+  const lim = limit > 0 ? ' LIMIT ?' : '';
+  const stmt = db.prepare(
+    `SELECT canonical, category, repo_url AS repoUrl, homepage, vendor_or_org AS vendor,
+            license, lang, mention_count AS mentionCount, instance_count AS instanceCount,
+            needs_review AS needsReview
+     FROM entities WHERE kind='software'
+     ORDER BY mention_count DESC, instance_count DESC${lim}`,
+  );
+  return (lim ? stmt.all(limit) : stmt.all()) as SoftwareRow[];
+}
+
+function protocolSummary(db: DB): ProtocolSummary {
+  const total = (db.prepare("SELECT COUNT(*) c FROM entities WHERE kind='protocol'").get() as { c: number }).c;
+  const byCategory = db
     .prepare(
-      `SELECT url, kind, origin, status, score, created_at AS createdAt
-       FROM url_candidates ORDER BY created_at DESC LIMIT ?`,
+      "SELECT COALESCE(category,'其他') category, COUNT(*) count FROM entities WHERE kind='protocol' GROUP BY COALESCE(category,'其他') ORDER BY count DESC",
     )
-    .all(limit) as RecentCandidate[];
+    .all() as Array<{ category: string; count: number }>;
+  return { total, byCategory };
 }
 
-/** 汇总看板一屏所需的全部指标/队列/实体/近况，供 /api/snapshot 一次返回、前端轮询。 */
-export function buildSnapshot(db: DB, opts: { recent?: number; runs?: number } = {}): DashboardSnapshot {
-  const recent = opts.recent ?? 20;
+function protocolList(db: DB, limit: number): ProtocolRow[] {
+  const lim = limit > 0 ? ' LIMIT ?' : '';
+  const stmt = db.prepare(
+    `SELECT canonical, category, mention_count AS mentionCount
+     FROM entities WHERE kind='protocol'
+     ORDER BY mention_count DESC${lim}`,
+  );
+  return (lim ? stmt.all(limit) : stmt.all()) as ProtocolRow[];
+}
+
+// 去重键：去掉 query 串与结尾斜杠（同一端点 http://h:p/ 与 http://h:p/?x 视为一条）。
+const URL_BASE_SQL = `rtrim(CASE WHEN instr(url,'?')>0 THEN substr(url,1,instr(url,'?')-1) ELSE url END,'/')`;
+
+// 资产去重：同软件 + 同端点(去 query/斜杠) 只留最有信息(带IP优先、最近)的一条。
+const ASSET_DEDUP_SQL = `
+  SELECT software, url, host, port, ip, version, operator, location,
+         access, online_status AS onlineStatus, updated_at AS updatedAt FROM (
+    SELECT *, ROW_NUMBER() OVER (
+             PARTITION BY COALESCE(software,'') || '|' || ${URL_BASE_SQL}
+             ORDER BY (ip IS NOT NULL AND ip<>'') DESC, updated_at DESC
+           ) rn
+    FROM asset_instances
+  ) WHERE rn=1`;
+
+function assetSummary(db: DB): AssetSummary {
+  const total = (db.prepare(`SELECT COUNT(*) c FROM (${ASSET_DEDUP_SQL})`).get() as { c: number }).c;
+  const s = db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN onlineStatus='online' THEN 1 ELSE 0 END) online,
+         SUM(CASE WHEN onlineStatus='offline' THEN 1 ELSE 0 END) offline,
+         SUM(CASE WHEN onlineStatus IS NULL OR onlineStatus NOT IN ('online','offline') THEN 1 ELSE 0 END) unknown,
+         SUM(CASE WHEN port IS NOT NULL THEN 1 ELSE 0 END) withPort,
+         SUM(CASE WHEN ip IS NOT NULL AND ip<>'' THEN 1 ELSE 0 END) withIp
+       FROM (${ASSET_DEDUP_SQL})`,
+    )
+    .get() as { online: number; offline: number; unknown: number; withPort: number; withIp: number };
+  const bySoftware = db
+    .prepare(
+      `SELECT COALESCE(NULLIF(software,''),'(未知)') software, COUNT(*) count
+       FROM (${ASSET_DEDUP_SQL}) GROUP BY software ORDER BY count DESC LIMIT 20`,
+    )
+    .all() as Array<{ software: string; count: number }>;
+  return {
+    total,
+    online: s.online ?? 0,
+    offline: s.offline ?? 0,
+    unknown: s.unknown ?? 0,
+    withPort: s.withPort ?? 0,
+    withIp: s.withIp ?? 0,
+    bySoftware,
+  };
+}
+
+function assetList(db: DB, limit: number): AssetRow[] {
+  const lim = limit > 0 ? ' LIMIT ?' : '';
+  const sql = `SELECT * FROM (${ASSET_DEDUP_SQL}) ORDER BY (ip IS NOT NULL AND ip<>'') DESC, updatedAt DESC${lim}`;
+  const stmt = db.prepare(sql);
+  return (lim ? stmt.all(limit) : stmt.all()) as AssetRow[];
+}
+
+// 聚合站去重：同一 URL（去 query/结尾斜杠）只留 listed_count 最大、最近更新的一条。
+const AGG_DEDUP_SQL = `
+  SELECT url, domain, agg_type, listed_count, lists_software, updated_at FROM (
+    SELECT url, domain, agg_type, listed_count, lists_software, updated_at,
+           ROW_NUMBER() OVER (
+             PARTITION BY ${URL_BASE_SQL}
+             ORDER BY listed_count DESC, updated_at DESC
+           ) rn
+    FROM aggregators
+  ) WHERE rn=1`;
+
+function aggregatorSummary(db: DB): AggregatorSummary {
+  const total = (db.prepare(`SELECT COUNT(*) c FROM (${AGG_DEDUP_SQL})`).get() as { c: number }).c;
+  const byType = db
+    .prepare(
+      `SELECT COALESCE(agg_type,'?') aggType, COUNT(*) count FROM (${AGG_DEDUP_SQL}) GROUP BY agg_type ORDER BY count DESC`,
+    )
+    .all() as Array<{ aggType: string; count: number }>;
+  return { total, byType };
+}
+
+function aggregatorList(db: DB, limit: number): AggregatorRow[] {
+  const lim = limit > 0 ? ' LIMIT ?' : '';
+  const sql = `
+    SELECT url, domain, agg_type AS aggType, listed_count AS listedCount,
+           lists_software AS listsSoftware, updated_at AS updatedAt
+    FROM (${AGG_DEDUP_SQL})
+    ORDER BY listed_count DESC, updated_at DESC${lim}`;
+  const stmt = db.prepare(sql);
+  return (lim ? stmt.all(limit) : stmt.all()) as AggregatorRow[];
+}
+
+/** 汇总看板一屏所需的四类导航（软件/协议/资产/聚合站）+ 流水线队列/抽取概况，供 /api/snapshot 一次返回、前端轮询。 */
+export function buildSnapshot(db: DB, opts: { recent?: number; runs?: number; minRelevance?: number } = {}): DashboardSnapshot {
+  const recent = opts.recent ?? 50;
   const runs = opts.runs ?? 20;
+  const minRelevance = opts.minRelevance ?? 0.5;
   return {
     generatedAt: new Date().toISOString(),
     frontier: new FrontierStore(db).stats(),
     frontierBySource: frontierBySource(db),
     pages: pageTotals(db),
-    keywords: new KeywordStore(db).stats(),
-    candidates: new CandidateStore(db).stats(),
-    candidatesByKind: db
-      .prepare('SELECT kind, COUNT(*) count FROM url_candidates GROUP BY kind ORDER BY count DESC')
-      .all() as Array<{ kind: string; count: number }>,
-    entities: entitySummary(db),
+    extraction: extractionSummary(db, minRelevance),
+    software: softwareSummary(db),
+    protocols: protocolSummary(db),
+    assets: assetSummary(db),
+    aggregators: aggregatorSummary(db),
+    softwareList: softwareList(db, recent),
+    protocolList: protocolList(db, recent),
+    assetList: assetList(db, recent),
+    aggregatorList: aggregatorList(db, recent),
     runs: new MetricsStore(db).listRuns(runs),
-    recentEntities: recentEntities(db, recent),
-    recentPages: recentPages(db, recent),
-    recentCandidates: recentCandidates(db, recent),
   };
+}
+
+export type ExportType = 'software' | 'protocol' | 'asset' | 'aggregator';
+
+function toCsv(headers: string[], rows: Array<Array<string | number | null>>): string {
+  const cell = (v: string | number | null): string => {
+    const s = v == null ? '' : String(v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const lines = [headers.map(cell).join(',')];
+  for (const r of rows) lines.push(r.map(cell).join(','));
+  return '\ufeff' + lines.join('\r\n'); // BOM，Excel 正确识别 UTF-8
+}
+
+/** 导出某一类的全量去重数据为 CSV（下载用）。 */
+export function exportCsv(db: DB, type: ExportType): string {
+  if (type === 'software') {
+    const rows = softwareList(db, 0);
+    return toCsv(
+      ['canonical', 'category', 'vendor_or_org', 'lang', 'license', 'repo_url', 'homepage', 'mention_count', 'instance_count', 'needs_review'],
+      rows.map((x) => [x.canonical, x.category, x.vendor, x.lang, x.license, x.repoUrl, x.homepage, x.mentionCount, x.instanceCount, x.needsReview]),
+    );
+  }
+  if (type === 'protocol') {
+    const rows = protocolList(db, 0);
+    return toCsv(['canonical', 'category', 'mention_count'], rows.map((x) => [x.canonical, x.category, x.mentionCount]));
+  }
+  if (type === 'asset') {
+    const rows = assetList(db, 0);
+    return toCsv(
+      ['software', 'endpoint', 'host', 'port', 'ip', 'version', 'operator', 'location', 'access', 'online_status_extracted', 'updated_at'],
+      rows.map((x) => [x.software, x.url, x.host, x.port, x.ip, x.version, x.operator, x.location, x.access, x.onlineStatus, x.updatedAt]),
+    );
+  }
+  const rows = aggregatorList(db, 0);
+  return toCsv(
+    ['domain', 'agg_type', 'listed_count', 'lists_software', 'url', 'updated_at'],
+    rows.map((x) => [x.domain, x.aggType, x.listedCount, x.listsSoftware, x.url, x.updatedAt]),
+  );
 }

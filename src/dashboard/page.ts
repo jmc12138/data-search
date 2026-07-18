@@ -1,10 +1,11 @@
-/** 看板前端：单文件 HTML（内联，随进程返回，无需构建期拷贝）。轮询 /api/snapshot 刷新。 */
+/** 看板前端：单文件 HTML（内联，随进程返回，无需构建期拷贝）。轮询 /api/snapshot 刷新。
+ *  四项导航：软件(代码) / 协议 / 资产(可达实例) / 聚合站。 */
 export const DASHBOARD_HTML = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>data-search · 发现引擎看板</title>
+<title>data-search · SDR 资产发现看板</title>
 <style>
   :root{
     --bg:#0b0f17; --panel:#141a26; --panel2:#1b2231; --line:#26304a;
@@ -16,174 +17,659 @@ export const DASHBOARD_HTML = `<!doctype html>
   body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#16203a 0,transparent 60%),var(--bg);
        color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;}
   a{color:var(--accent);text-decoration:none}
-  header{display:flex;align-items:center;justify-content:space-between;padding:18px 26px;
-         border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,15,23,.82);backdrop-filter:blur(8px);z-index:5}
+  a:hover{text-decoration:underline}
+  header{display:flex;align-items:center;justify-content:space-between;padding:16px 26px;
+         border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,15,23,.9);backdrop-filter:blur(8px);z-index:5}
   header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.3px}
   header h1 .dot{color:var(--accent)}
   .meta{display:flex;gap:16px;align-items:center;color:var(--muted);font-size:12px}
   .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:999px}
-  .pill .live{width:8px;height:8px;border-radius:50%;background:var(--good);box-shadow:0 0 0 0 rgba(63,208,138,.6);animation:pulse 2s infinite}
+  .pill .live{width:8px;height:8px;border-radius:50%;background:var(--good);animation:pulse 2s infinite}
   @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(63,208,138,.5)}70%{box-shadow:0 0 0 8px rgba(63,208,138,0)}100%{box-shadow:0 0 0 0 rgba(63,208,138,0)}}
-  main{padding:22px 26px 60px;max-width:1400px;margin:0 auto}
-  .section-title{font-size:12px;text-transform:uppercase;letter-spacing:1.4px;color:var(--muted);margin:26px 4px 12px}
+  main{padding:20px 26px 60px;max-width:1400px;margin:0 auto}
+  .section-title{font-size:12px;text-transform:uppercase;letter-spacing:1.4px;color:var(--muted);margin:26px 4px 12px;display:flex;align-items:center;gap:8px}
+  .section-title .cnt{color:var(--fg);font-weight:600;text-transform:none;letter-spacing:0}
   .grid{display:grid;gap:14px}
-  .kpis{grid-template-columns:repeat(auto-fill,minmax(165px,1fr))}
+  .kpis{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
   .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);
         border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow)}
   .kpi .label{color:var(--muted);font-size:12px;margin-bottom:6px}
-  .kpi .value{font-size:28px;font-weight:680;letter-spacing:.5px}
+  .kpi .value{font-size:26px;font-weight:680;letter-spacing:.5px}
   .kpi .sub{color:var(--muted);font-size:11px;margin-top:4px}
   .kpi .value.good{color:var(--good)} .kpi .value.warn{color:var(--warn)} .kpi .value.bad{color:var(--bad)}
-  .kpi .value.accent{color:var(--accent)} .kpi .value.purple{color:var(--purple)}
-  /* pipeline */
-  .flow{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-  .stage{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:var(--radius);padding:16px;position:relative}
-  .stage h3{margin:0 0 4px;font-size:13px}
-  .stage .tag{font-size:11px;color:var(--muted)}
-  .stage .nums{display:flex;gap:14px;margin-top:12px;flex-wrap:wrap}
-  .stage .n{display:flex;flex-direction:column}
-  .stage .n b{font-size:20px;font-weight:680}
-  .stage .n span{font-size:11px;color:var(--muted)}
-  .stage:not(:last-child)::after{content:"→";position:absolute;right:-11px;top:50%;transform:translateY(-50%);color:var(--line);font-size:18px;z-index:2}
+  .kpi .value.accent{color:var(--accent)} .kpi .value.purple{color:var(--purple)} .kpi .value.pink{color:var(--pink)}
+  /* tabs */
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:8px 4px 4px}
+  .tab{padding:8px 16px;border:1px solid var(--line);border-radius:999px;cursor:pointer;color:var(--muted);background:var(--panel);font-size:13px;user-select:none}
+  .tab.active{color:var(--fg);border-color:var(--accent);background:rgba(94,157,255,.12)}
+  .tab b{color:var(--fg)}
+  .view{display:none} .view.active{display:block}
   .bars{display:flex;flex-direction:column;gap:8px;margin-top:6px}
-  .bar{display:grid;grid-template-columns:92px 1fr 46px;gap:10px;align-items:center;font-size:12px}
+  .bar{display:grid;grid-template-columns:120px 1fr 46px;gap:10px;align-items:center;font-size:12px}
   .bar .track{height:8px;background:#0e1420;border-radius:6px;overflow:hidden}
-  .bar .fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--purple));border-radius:6px}
-  .bar .k{color:var(--muted)} .bar .v{text-align:right;color:var(--fg)}
-  .two{grid-template-columns:1.3fr 1fr}
-  table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px}
-  th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;position:sticky;top:0;background:var(--panel)}
+  .bar .fill{display:block;min-width:2px;height:100%;background:linear-gradient(90deg,var(--accent),var(--purple));border-radius:6px}
+  .bar .k{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .bar .v{text-align:right;color:var(--fg)}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  table{width:100%;min-width:max-content;border-collapse:collapse;font-size:12.5px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:420px}
+  th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;position:sticky;top:0;background:var(--panel);cursor:pointer;z-index:1}
   tr:hover td{background:rgba(94,157,255,.05)}
-  .badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid var(--line)}
-  .b-asset{color:var(--good);border-color:rgba(63,208,138,.4)}
-  .b-disc{color:var(--accent);border-color:rgba(94,157,255,.4)}
-  .b-search{color:var(--purple);border-color:rgba(177,140,255,.4)}
-  .b-related{color:var(--pink);border-color:rgba(255,143,199,.4)}
-  .b-ok{color:var(--good)} .b-pending{color:var(--warn)} .b-rejected{color:var(--bad)} .b-enqueued{color:var(--accent)}
-  .tbl-wrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}
+  .badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid var(--line);color:var(--muted)}
+  .b-good{color:var(--good);border-color:rgba(63,208,138,.4)}
+  .b-warn{color:var(--warn);border-color:rgba(245,181,69,.4)}
+  .b-bad{color:var(--bad);border-color:rgba(255,107,107,.4)}
+  .b-accent{color:var(--accent);border-color:rgba(94,157,255,.4)}
+  .b-purple{color:var(--purple);border-color:rgba(177,140,255,.4)}
+  .tbl-wrap{max-height:560px;overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}
   .muted{color:var(--muted)}
   .empty{padding:30px;text-align:center;color:var(--muted)}
-  @media(max-width:1000px){.flow{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}.stage:nth-child(2)::after{display:none}}
+  .note{font-size:12px;color:var(--muted);margin:0 4px 10px;line-height:1.6}
+  .note b{color:var(--warn)}
+  .toolbar{display:flex;gap:10px;margin:0 4px 10px;flex-wrap:wrap;align-items:center}
+  .toolbar input{background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--fg);padding:7px 12px;font-size:13px;min-width:220px}
+  .dl{margin-left:auto;padding:7px 14px;border:1px solid var(--accent);border-radius:8px;background:rgba(94,157,255,.12);color:var(--accent);font-size:13px;cursor:pointer;user-select:none;text-decoration:none}
+  .dl:hover{background:rgba(94,157,255,.22);text-decoration:none}
+  /* 顶部大导航（看板/搜索/爬取/GitHub） */
+  .topnav{display:flex;gap:6px;padding:10px 26px 0;max-width:1400px;margin:0 auto;flex-wrap:wrap}
+  .nav-btn{padding:9px 20px;border:1px solid var(--line);border-bottom:none;border-radius:12px 12px 0 0;cursor:pointer;color:var(--muted);background:var(--panel);font-size:14px;font-weight:600;user-select:none}
+  .nav-btn.active{color:var(--fg);border-color:var(--accent);background:linear-gradient(180deg,rgba(94,157,255,.18),var(--panel2))}
+  .page{display:none} .page.active{display:block}
+  /* 搜索/爬取/github 通用控件 */
+  .qbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:6px 4px 14px}
+  .qbar textarea,.qbar input[type=text]{flex:1;min-width:280px;background:var(--panel);border:1px solid var(--line);border-radius:10px;color:var(--fg);padding:10px 14px;font:14px/1.5 inherit;resize:vertical}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .seg button{background:var(--panel);color:var(--muted);border:none;padding:9px 14px;cursor:pointer;font-size:13px}
+  .seg button.active{background:rgba(94,157,255,.16);color:var(--fg)}
+  .btn{padding:10px 18px;border:1px solid var(--accent);border-radius:10px;background:rgba(94,157,255,.14);color:var(--accent);font-size:14px;font-weight:600;cursor:pointer}
+  .btn:hover{background:rgba(94,157,255,.24)} .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.ghost{border-color:var(--line);color:var(--muted);background:var(--panel)}
+  select.sel{background:var(--panel);border:1px solid var(--line);border-radius:10px;color:var(--fg);padding:9px 12px;font-size:13px}
+  .hit{border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;background:var(--panel)}
+  .hit .h-top{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+  .hit .h-title{font-weight:650;font-size:14px}
+  .hit .h-body{color:var(--muted);font-size:13px;margin-top:5px;line-height:1.6}
+  .hit .h-url{font-size:12px;margin-top:6px}
+  .kindtag{font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+  .score{font-size:12px;color:var(--good);white-space:nowrap}
+  .answer{border:1px solid rgba(94,157,255,.4);background:rgba(94,157,255,.07);border-radius:12px;padding:16px 18px;margin-bottom:14px;white-space:pre-wrap;line-height:1.7}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 10px}
+  .chip{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:var(--panel)}
+  .log{background:#0a0e16;border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#9fb0c8;max-height:340px;overflow:auto;white-space:pre-wrap}
+  .status-line{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:0 4px 12px;color:var(--muted);font-size:13px}
+  .stepbar{display:flex;gap:0;margin:6px 4px 14px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .step{flex:1;text-align:center;padding:8px 4px;font-size:12px;color:var(--muted);background:var(--panel);border-right:1px solid var(--line)}
+  .step:last-child{border-right:none}
+  .step.done{color:var(--good);background:rgba(63,208,138,.1)} .step.cur{color:var(--fg);background:rgba(94,157,255,.16)}
+  /* 爬取进度条 */
+  #c-progress{margin:0 4px 14px;display:flex;flex-direction:column;gap:10px}
+  .pbar-row{display:grid;grid-template-columns:96px 1fr auto;gap:12px;align-items:center;font-size:12.5px}
+  .pbar-lab{color:var(--muted);white-space:nowrap}
+  .pbar{height:12px;background:#0e1420;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .pbar-fill{display:block;height:100%;width:0;border-radius:8px;background:linear-gradient(90deg,var(--accent),var(--purple));transition:width .5s ease}
+  .pbar-fill.alt{background:linear-gradient(90deg,var(--good),var(--accent))}
+  .pbar-fill.indet{width:35%!important;animation:indet 1.3s infinite ease-in-out}
+  @keyframes indet{0%{margin-left:-35%}100%{margin-left:100%}}
+  .pbar-num{color:var(--fg);white-space:nowrap;font-variant-numeric:tabular-nums;min-width:118px;text-align:right}
+  /* 三区搜索 */
+  .srch-sec{margin:14px 0}
+  .srch-sec .sec-h{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:0 2px 8px;display:flex;gap:8px;align-items:center}
+  .srch-sec .sec-h .cnt{color:var(--accent);font-weight:600}
+  .srch-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:1100px){.srch-grid{grid-template-columns:1fr}}
+  /* 内嵌摘要：展开行 + 卡片 */
+  tr[data-canon]{cursor:pointer}
+  tr.detail-row td{background:#0a0e16 !important;white-space:normal;max-width:none;padding:12px 16px}
+  .gh-one{margin-bottom:6px;color:var(--fg)}
+  .gh-sum{line-height:1.7;color:var(--fg)}
+  .gh-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .gh-hint{color:var(--muted);font-size:11px;margin-left:10px}
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:50}
+  .modal.show{display:flex}
+  .modal-card{position:relative;background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--accent);border-radius:16px;padding:22px 26px;max-width:640px;width:92%;max-height:82vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.55)}
+  .modal-x{position:absolute;top:12px;right:14px;background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;line-height:1}
+  .modal-card h3{margin:0 6px 12px 0;font-size:18px}
+  .modal-card .kv{display:grid;grid-template-columns:96px 1fr;gap:6px 12px;font-size:13px;margin-top:10px}
+  .modal-card .kv .kk{color:var(--muted)}
+  .modal-card .msum{line-height:1.8;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+  @media(max-width:1000px){.cols{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <header>
-  <h1><span class="dot">◆</span> data-search · 发现引擎看板</h1>
+  <h1><span class="dot">◆</span> data-search · SDR 资产发现看板</h1>
   <div class="meta">
-    <span class="pill"><span class="live"></span> 实时轮询 <b id="interval">3s</b></span>
+    <span class="pill"><span class="live"></span> 实时 <b id="interval">5s</b></span>
     <span id="db" class="muted"></span>
     <span id="ts" class="muted"></span>
   </div>
 </header>
+<div class="topnav" id="topnav">
+  <div class="nav-btn active" data-page="dashboard">看板</div>
+  <div class="nav-btn" data-page="search">搜索</div>
+  <div class="nav-btn" data-page="crawl">爬取</div>
+</div>
 <main>
+<section class="page active" id="page-dashboard">
   <div class="section-title">总览</div>
   <div class="grid kpis" id="kpis"></div>
 
-  <div class="section-title">四线流水线（SQLite 为共享总线）</div>
-  <div class="flow" id="flow"></div>
-
-  <div class="section-title">分布</div>
-  <div class="grid two">
-    <div class="card"><div class="section-title" style="margin:0 0 10px">Frontier 来源</div><div class="bars" id="bySource"></div></div>
-    <div class="card"><div class="section-title" style="margin:0 0 10px">实体类别</div><div class="bars" id="byKind"></div></div>
+  <div class="tabs" id="tabs">
+    <div class="tab active" data-view="software">软件/代码 <b id="tab-sw">0</b></div>
+    <div class="tab" data-view="protocol">协议 <b id="tab-pr">0</b></div>
+    <div class="tab" data-view="asset">资产（可达实例）<b id="tab-as">0</b></div>
+    <div class="tab" data-view="aggregator">聚合站 <b id="tab-ag">0</b></div>
+    <div class="tab" data-view="pipeline">流水线/抽取</div>
   </div>
 
-  <div class="section-title">最近页面</div>
-  <div class="tbl-wrap"><table id="pages"><thead><tr>
-    <th>URL</th><th>域名</th><th>分类</th><th>来源</th><th>抽取</th><th>时间</th>
-  </tr></thead><tbody></tbody></table></div>
+  <!-- 软件 -->
+  <div class="view active" id="view-software">
+    <div class="cols">
+      <div class="card"><div class="section-title" style="margin:0 0 10px">按类别</div><div class="bars" id="swByCat"></div></div>
+      <div class="card"><div class="section-title" style="margin:0 0 10px">元数据覆盖</div><div class="bars" id="swMeta"></div></div>
+    </div>
+    <p class="note">单击软件行展开 <b>GitHub / flash 摘要</b>，双击弹出详情卡片。摘要在<b>爬取时自动生成</b>（有仓库拉 README，无仓库用已抓页面正文让 flash 生成，来源标 pages）。</p>
+    <div class="toolbar"><input id="q-sw" placeholder="过滤软件名 / vendor…" oninput="filterTable('sw',this.value)">
+      <a class="dl" href="/api/export?type=software">⬇ 下载 CSV（全部软件）</a></div>
+    <div class="tbl-wrap"><table id="sw"><thead><tr>
+      <th>软件</th><th>类别</th><th>vendor/org</th><th>语言</th><th>license</th><th>仓库</th><th>主页</th><th>提及</th><th>实例</th><th>复核</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
 
-  <div class="section-title">候选 URL（来源溯源）</div>
-  <div class="tbl-wrap"><table id="cands"><thead><tr>
-    <th>URL</th><th>类型</th><th>来源</th><th>状态</th><th>分数</th><th>时间</th>
-  </tr></thead><tbody></tbody></table></div>
+  <!-- 协议 -->
+  <div class="view" id="view-protocol">
+    <div class="card"><div class="section-title" style="margin:0 0 10px">按类别</div><div class="bars" id="prByCat"></div></div>
+    <p class="note">单击协议行展开 <b>flash 摘要</b>（用途/频段/常配套软件），双击弹出详情卡片。摘要在<b>爬取时自动生成</b>。</p>
+    <div class="toolbar"><input id="q-pr" placeholder="过滤协议名…" oninput="filterTable('pr',this.value)">
+      <a class="dl" href="/api/export?type=protocol">⬇ 下载 CSV（全部协议）</a></div>
+    <div class="tbl-wrap"><table id="pr"><thead><tr>
+      <th>协议</th><th>类别</th><th>提及</th><th>摘要</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
 
-  <div class="section-title">最近实体</div>
-  <div class="tbl-wrap"><table id="ents"><thead><tr>
-    <th>规范名</th><th>类别</th><th>层</th><th>提及</th><th>实例</th><th>复核</th><th>更新</th>
-  </tr></thead><tbody></tbody></table></div>
+  <!-- 资产 -->
+  <div class="view" id="view-asset">
+    <p class="note">资产 = 抽取到的“可达服务端点（归属某软件）”。<b>在线状态为模型抽取值，非主动探活结果</b>，不代表当前真实可达；后续可加 probe 校验。</p>
+    <div class="cols">
+      <div class="card"><div class="section-title" style="margin:0 0 10px">按所属软件</div><div class="bars" id="asBySw"></div></div>
+      <div class="card"><div class="section-title" style="margin:0 0 10px">端点信息完整度</div><div class="bars" id="asInfo"></div></div>
+    </div>
+    <div class="toolbar"><input id="q-as" placeholder="过滤软件 / host / ip / 地点…" oninput="filterTable('as',this.value)"><a class="dl" href="/api/export?type=asset">⬇ 下载 CSV（全部资产）</a></div>
+    <div class="tbl-wrap"><table id="as"><thead><tr>
+      <th>所属软件</th><th>端点</th><th>host</th><th>端口</th><th>IP</th><th>版本</th><th>运营/呼号</th><th>地点</th><th>访问</th><th>抽取状态</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
 
-  <div class="section-title">抓取运行历史</div>
-  <div class="tbl-wrap"><table id="runs"><thead><tr>
-    <th>开始</th><th>模式</th><th>抓取</th><th>OK</th><th>Keep</th><th>Harvest</th><th>资产</th><th>发现</th><th>入队</th><th>拦截</th><th>耗时</th>
+  <!-- 聚合站 -->
+  <div class="view" id="view-aggregator">
+    <p class="note">聚合站 = 列出大量实例的目录/地图/接收机列表/论坛，可回灌 frontier 发现更多实例。</p>
+    <div class="card"><div class="section-title" style="margin:0 0 10px">按类型</div><div class="bars" id="agByType"></div></div>
+    <div class="toolbar"><input id="q-ag" placeholder="过滤域名…" oninput="filterTable('ag',this.value)"><a class="dl" href="/api/export?type=aggregator">⬇ 下载 CSV（全部聚合站）</a></div>
+    <div class="tbl-wrap"><table id="ag"><thead><tr>
+      <th>域名</th><th>类型</th><th>列出数</th><th>聚合软件</th><th>URL</th><th>更新</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <!-- 流水线 -->
+  <div class="view" id="view-pipeline">
+    <div class="cols">
+      <div class="card"><div class="section-title" style="margin:0 0 10px">Frontier 来源</div><div class="bars" id="bySource"></div></div>
+      <div class="card"><div class="section-title" style="margin:0 0 10px">抽取页面分类 (page_class)</div><div class="bars" id="byClass"></div></div>
+    </div>
+    <div class="section-title">抓取运行历史</div>
+    <div class="tbl-wrap"><table id="runs"><thead><tr>
+      <th>开始</th><th>模式</th><th>抓取</th><th>OK</th><th>Keep</th><th>Harvest</th><th>资产</th><th>发现</th><th>入队</th><th>拦截</th><th>耗时</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+</section>
+
+<!-- ===== 搜索页 ===== -->
+<section class="page" id="page-search">
+  <div class="section-title">搜索 · 一次同时跑关键词 / RAG(向量) / Agentic</div>
+  <div class="qbar">
+    <input type="text" id="s-q" placeholder="输入一个问题，如：支持 ADS-B 的开源接收机 / 带网口的水声软件…" onkeydown="if(event.key==='Enter')runSearch()">
+    <select class="sel" id="s-kind">
+      <option value="all">全部类型</option>
+      <option value="software">软件</option>
+      <option value="protocol">协议</option>
+      <option value="asset">资产</option>
+      <option value="aggregator">聚合站</option>
+      <option value="github">GitHub摘要</option>
+      <option value="page">页面</option>
+    </select>
+    <button class="btn" id="s-go" onclick="runSearch()">搜索</button>
+  </div>
+  <div class="status-line">
+    <span id="s-idx" class="muted"></span>
+    <button class="btn ghost" onclick="reindex()">重建索引</button>
+    <span id="s-note" class="muted"></span>
+  </div>
+  <!-- Agentic 生成答案 -->
+  <div class="srch-sec" id="sec-agentic">
+    <div class="sec-h">🤖 Agentic 答案</div>
+    <div id="s-answer"><div class="empty">输入问题后点搜索</div></div>
+  </div>
+  <div class="srch-grid">
+    <div class="srch-sec">
+      <div class="sec-h">🔤 关键词匹配 (FTS) <span class="cnt" id="s-kw-cnt"></span></div>
+      <div id="s-kw"></div>
+    </div>
+    <div class="srch-sec">
+      <div class="sec-h">🧭 RAG 向量检索 (BGE-M3) <span class="cnt" id="s-rag-cnt"></span></div>
+      <div id="s-rag"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== 爬取页 ===== -->
+<section class="page" id="page-crawl">
+  <div class="section-title">爬取 · 一个问题 → agentic 扩词 → Serper → 爬取入库</div>
+  <p class="note">输入自然语言需求（如「水声和卫星相关的带网口的服务端」），系统自动扩展关键词、Serper 检索、爬取分类抽取并写入数据库。<b>同一时刻仅允许一个任务</b>，完成后可在「搜索」页检索新数据（先点重建索引）。</p>
+  <div class="qbar">
+    <textarea id="c-q" rows="2" placeholder=""></textarea>
+    <button class="btn" id="c-go" onclick="startCrawl()">开始爬取</button>
+  </div>
+  <div class="stepbar" id="c-steps">
+    <div class="step" data-s="expanding">扩词</div>
+    <div class="step" data-s="searching">Serper 检索</div>
+    <div class="step" data-s="crawling">爬取/分类/抽取</div>
+    <div class="step" data-s="enriching">摘要/建索</div>
+    <div class="step" data-s="done">完成</div>
+  </div>
+  <div id="c-progress" style="display:none">
+    <div class="pbar-row"><span class="pbar-lab" id="c-pl1">爬取/分类</span>
+      <span class="pbar"><span class="pbar-fill" id="c-pf1"></span></span>
+      <span class="pbar-num" id="c-pn1"></span></div>
+    <div class="pbar-row"><span class="pbar-lab" id="c-pl2">抽取（flash）</span>
+      <span class="pbar"><span class="pbar-fill alt" id="c-pf2"></span></span>
+      <span class="pbar-num" id="c-pn2"></span></div>
+  </div>
+  <div class="status-line" id="c-status"></div>
+  <div class="section-title">任务日志</div>
+  <div class="log" id="c-log">（暂无运行中的任务）</div>
+  <div class="section-title">历史任务</div>
+  <div class="tbl-wrap"><table id="c-jobs"><thead><tr>
+    <th>时间</th><th>问题</th><th>状态</th><th>关键词</th><th>种子</th><th>扩词花费</th>
   </tr></thead><tbody></tbody></table></div>
+</section>
+
 </main>
+<div class="modal" id="modal" onclick="if(event.target===this)closeCard()">
+  <div class="modal-card"><button class="modal-x" onclick="closeCard()">×</button><div id="modal-body"></div></div>
+</div>
 <script>
 const $=(s)=>document.querySelector(s);
 const esc=(s)=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=(n)=>Number(n||0).toLocaleString();
 const pct=(n)=>((n||0)*100).toFixed(1)+'%';
-const short=(u)=>{try{const x=new URL(u);return x.host+x.pathname.slice(0,40)}catch{return u}};
+const short=(u)=>{try{const x=new URL(u);return x.host+x.pathname.slice(0,44)}catch{return u}};
 const time=(t)=>{if(!t)return '-';const d=new Date(t);return isNaN(d)?esc(t):d.toLocaleString('zh-CN',{hour12:false})};
 const dur=(ms)=>{ms=ms||0;if(ms<1000)return ms+'ms';const s=ms/1000;if(s<60)return s.toFixed(1)+'s';return (s/60).toFixed(1)+'m'};
+const dash='<span class="muted">-</span>';
+const link=(u,t)=>u?\`<a href="\${esc(u)}" target="_blank" rel="noopener">\${esc(t||short(u))}</a>\`:dash;
 
 function kpi(label,value,cls,sub){return \`<div class="card kpi"><div class="label">\${label}</div><div class="value \${cls||''}">\${value}</div><div class="sub">\${sub||''}</div></div>\`}
-
-function bars(el,rows,fmt){
+function bars(el,rows,label){
   const max=Math.max(1,...rows.map(r=>r.count));
-  el.innerHTML = rows.length? rows.map(r=>\`<div class="bar"><span class="k">\${esc(fmt?fmt(r):r.source||r.kind)}</span><span class="track"><span class="fill" style="width:\${(r.count/max*100).toFixed(1)}%"></span></span><span class="v">\${num(r.count)}</span></div>\`).join(''):'<div class="empty">暂无数据</div>';
+  el.innerHTML = rows.length? rows.map(r=>\`<div class="bar"><span class="k" title="\${esc(label(r))}">\${esc(label(r))}</span><span class="track"><span class="fill" style="width:\${(r.count/max*100).toFixed(1)}%"></span></span><span class="v">\${num(r.count)}</span></div>\`).join(''):'<div class="empty">暂无数据</div>';
 }
-
-function classifyBadge(p){
-  const b=[];
-  if(p.isAsset)b.push('<span class="badge b-asset">资产</span>');
-  if(p.isDiscovery)b.push('<span class="badge b-disc">发现</span>');
-  if(p.role)b.push('<span class="badge">'+esc(p.role)+'</span>');
-  return b.join(' ')||'<span class="muted">-</span>';
-}
-const kindBadge=(k)=>\`<span class="badge b-\${k}">\${k==='search'?'搜索':'外链'}</span>\`;
-const statBadge=(s)=>\`<span class="badge b-\${s}">\${({pending:'待处理',enqueued:'已入队',rejected:'淘汰',done:'完成',skipped:'跳过'})[s]||esc(s)}</span>\`;
-
+function synth(rows){return rows.map(r=>({count:r.count,k:r.k}));}
 function fill(id,rows,cols){
   const tb=$('#'+id+' tbody');
   if(!rows.length){tb.innerHTML=\`<tr><td colspan="\${cols}" class="empty">暂无数据</td></tr>\`;return}
   tb.innerHTML=rows.join('');
 }
+function filterTable(id,q){
+  q=q.trim().toLowerCase();
+  document.querySelectorAll('#'+id+' tbody tr').forEach(tr=>{
+    tr.style.display=!q||tr.textContent.toLowerCase().includes(q)?'':'none';
+  });
+}
+// tabs
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.view').forEach(x=>x.classList.remove('active'));
+  t.classList.add('active');
+  $('#view-'+t.dataset.view).classList.add('active');
+});
+
+// ===== 顶部大导航切换 =====
+let curPage='dashboard';
+document.querySelectorAll('.nav-btn').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.nav-btn').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));
+  b.classList.add('active');
+  curPage=b.dataset.page;
+  $('#page-'+curPage).classList.add('active');
+  if(curPage==='search') loadIndexStats();
+  if(curPage==='crawl') pollCrawl();
+});
+
+// ===== 功能1：搜索（一次同时跑三种方式）=====
+async function loadIndexStats(){
+  try{
+    const r=await (await fetch('/api/search/stats')).json();
+    const busy=r.reindex&&r.reindex.running;
+    $('#s-idx').textContent='索引：FTS '+num(r.index.fts)+' 条 · 向量 '+num(r.index.vec)+' 条'+(busy?'（向量重建中…）':'');
+  }catch(e){}
+}
+async function reindex(){
+  $('#s-note').textContent='已触发重建，向量索引在后台生成（万级需数分钟）…';
+  try{ await fetch('/api/search/reindex',{method:'POST'}); }catch(e){}
+  setTimeout(loadIndexStats,1500);
+}
+function hitCard(h,i){
+  return \`<div class="hit"><div class="h-top"><span class="h-title">\${i!=null?'['+(i+1)+'] ':''}\${esc(h.title||'(无标题)')}</span><span class="score">\${(h.score*100).toFixed(0)}%</span></div>
+    <div class="h-body">\${esc((h.body||'').slice(0,260))}</div>
+    <div class="h-url"><span class="kindtag">\${esc(h.kind)}</span> \${h.url?link(h.url):''}</div></div>\`;
+}
+function renderHits(el,hits,numbered){
+  $(el).innerHTML=(hits&&hits.length)? hits.map((h,i)=>hitCard(h,numbered?i:null)).join(''):'<div class="empty">无结果</div>';
+}
+async function runSearch(){
+  const q=$('#s-q').value.trim(); if(!q)return;
+  const kind=$('#s-kind').value;
+  $('#s-note').textContent=''; $('#s-go').disabled=true;
+  $('#s-answer').innerHTML='<div class="empty">Agentic 多轮 LLM 生成中，稍候…</div>';
+  $('#s-kw').innerHTML='<div class="empty">检索中…</div>';
+  $('#s-rag').innerHTML='<div class="empty">检索中…</div>';
+  $('#s-kw-cnt').textContent=''; $('#s-rag-cnt').textContent='';
+  const base='/api/search?kind='+kind+'&limit=20&q='+encodeURIComponent(q);
+  // 关键词 + 向量：秒回
+  const quick=(async()=>{
+    try{
+      const r=await (await fetch(base+'&mode=quick')).json();
+      if(r.error){ const m='<div class="empty">出错：'+esc(r.error)+'</div>'; $('#s-kw').innerHTML=m; $('#s-rag').innerHTML=m; return; }
+      const kw=(r.keyword&&r.keyword.hits)||[];
+      $('#s-kw-cnt').textContent=kw.length?'('+kw.length+')':''; renderHits('#s-kw',kw,false);
+      const rag=(r.rag&&r.rag.hits)||[];
+      $('#s-rag-cnt').textContent=rag.length?'('+rag.length+')':''; renderHits('#s-rag',rag,false);
+      if(r.rag&&r.rag.note) $('#s-note').textContent=r.rag.note;
+    }catch(e){ const m='<div class="empty">请求失败</div>'; $('#s-kw').innerHTML=m; $('#s-rag').innerHTML=m; }
+  })();
+  // Agentic：多轮 LLM，异步补上
+  const agentic=(async()=>{
+    try{
+      const r=await (await fetch(base+'&mode=agentic')).json();
+      if(r.error){ $('#s-answer').innerHTML='<div class="empty">出错：'+esc(r.error)+'</div>'; return; }
+      const ag=r||{};
+      $('#s-answer').innerHTML='<div class="answer">'+esc(ag.answer||'（无答案）')+'</div>'+
+        (ag.subQueries&&ag.subQueries.length?'<div class="chips">子查询：'+ag.subQueries.map(x=>'<span class="chip">'+esc(x)+'</span>').join('')+'</div>':'')+
+        ((ag.hits&&ag.hits.length)?'<div class="section-title" style="margin:10px 4px 8px">引用来源</div>'+ag.hits.map((h,i)=>hitCard(h,i)).join(''):'');
+    }catch(e){ $('#s-answer').innerHTML='<div class="empty">请求失败</div>'; }
+  })();
+  await Promise.all([quick,agentic]);
+  $('#s-go').disabled=false; loadIndexStats();
+}
+
+// ===== 功能2：爬取任务 =====
+let crawlTimer=null;
+async function startCrawl(){
+  const question=$('#c-q').value.trim(); if(!question)return;
+  $('#c-go').disabled=true;
+  try{
+    const r=await (await fetch('/api/crawl',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question})})).json();
+    if(r.error){ $('#c-status').innerHTML='<span class="badge b-bad">'+esc(r.error)+'</span>'; }
+  }catch(e){}
+  $('#c-go').disabled=false; pollCrawl();
+}
+function setSteps(status){
+  const order=['expanding','searching','crawling','enriching','done'];
+  const idx=order.indexOf(status);
+  document.querySelectorAll('#c-steps .step').forEach(el=>{
+    el.classList.remove('done','cur');
+    const i=order.indexOf(el.dataset.s);
+    if(status==='error'){ if(i<=idx)el.classList.add('cur'); return; }
+    if(i<idx)el.classList.add('done'); else if(i===idx)el.classList.add('cur');
+  });
+}
+function setPbar(fillId,numId,pct,text,indet){
+  const f=$('#'+fillId);
+  if(indet){f.classList.add('indet');}
+  else{f.classList.remove('indet');f.style.width=(Math.max(0,Math.min(1,pct))*100).toFixed(1)+'%';}
+  $('#'+numId).textContent=text;
+}
+function renderProgress(job,pg){
+  const box=$('#c-progress');
+  const st=job&&job.status;
+  if(!job||st==='done'||st==='error'){box.style.display='none';return;}
+  box.style.display='flex';
+  if(st==='expanding'||st==='searching'){
+    // 尚未开始抓取：两个条走不定态动画
+    setPbar('c-pf1','c-pn1',0,'准备中…',true);
+    setPbar('c-pf2','c-pn2',0,'等待抓取',false);$('#c-pf2').style.width='0%';
+    $('#c-pl1').textContent='爬取/分类'; $('#c-pl2').textContent='抽取（flash）';
+    return;
+  }
+  if(st==='crawling'){
+    $('#c-pl1').textContent='爬取/分类'; $('#c-pl2').textContent='抽取（flash）';
+    if(pg){
+      setPbar('c-pf1','c-pn1',pg.crawlPct,num(pg.fetched)+' / '+num(pg.target)+' 页（'+pct(pg.crawlPct)+'）',false);
+      setPbar('c-pf2','c-pn2',pg.extractPct,'已抽 '+num(pg.extracted)+' · 待抽 '+num(pg.backlog),false);
+    }else{ setPbar('c-pf1','c-pn1',0,'抓取中…',true); setPbar('c-pf2','c-pn2',0,'',false); }
+    return;
+  }
+  if(st==='enriching'){
+    let e={};try{e=JSON.parse(job.enrichJson||'{}')||{}}catch{}
+    $('#c-pl1').textContent='GitHub 摘要'; $('#c-pl2').textContent='协议摘要';
+    if(e.phase==='github'){ setPbar('c-pf1','c-pn1',0,'处理 '+num(e.processed)+' · 有仓库 '+num(e.ok),true); setPbar('c-pf2','c-pn2',0,'等待中',false);$('#c-pf2').style.width='0%'; }
+    else if(e.phase==='protocol'){ setPbar('c-pf1','c-pn1',1,'完成',false); setPbar('c-pf2','c-pn2',0,'处理 '+num(e.processed)+' · 成功 '+num(e.ok),true); }
+    else if(e.phase==='reindex'){ setPbar('c-pf1','c-pn1',1,'完成',false); setPbar('c-pf2','c-pn2',1,'重建索引中…',true); }
+    else { setPbar('c-pf1','c-pn1',0,'摘要生成中…',true); setPbar('c-pf2','c-pn2',0,'',false);$('#c-pf2').style.width='0%'; }
+    return;
+  }
+}
+async function pollCrawl(){
+  if(crawlTimer)clearTimeout(crawlTimer);
+  try{
+    const a=$('#page-crawl').classList.contains('active');
+    const active=(await (await fetch('/api/crawl/status')).json());
+    const job=active.active;
+    if(job){
+      setSteps(job.status);
+      $('#c-status').innerHTML='<span class="badge b-accent">运行中</span> '+esc(job.question)+' · 状态 '+esc(job.status)+' · 关键词 '+num(job.kwCount)+' · 种子 '+num(job.seedCount);
+      const lg=await (await fetch('/api/crawl/status?job='+encodeURIComponent(job.jobId))).json();
+      $('#c-log').textContent=lg.log||'（等待日志…）';
+      renderProgress(lg.active||job,lg.progress);
+    }else{
+      $('#c-status').innerHTML='<span class="muted">无运行中的任务</span>';
+      $('#c-progress').style.display='none';
+    }
+    const tb=$('#c-jobs tbody');
+    tb.innerHTML=(active.jobs||[]).map(j=>\`<tr><td class="muted">\${time(j.createdAt)}</td><td title="\${esc(j.question)}" style="white-space:normal">\${esc(j.question)}</td><td>\${jobBadge(j.status)}</td><td>\${num(j.kwCount)}</td><td>\${num(j.seedCount)}</td><td>$\${(j.expandCost||0).toFixed(3)}</td></tr>\`).join('')||'<tr><td colspan="6" class="empty">暂无任务</td></tr>';
+    if(job && $('#page-crawl').classList.contains('active')) crawlTimer=setTimeout(pollCrawl,3000);
+  }catch(e){}
+}
+function jobBadge(s){const m={done:'b-good',error:'b-bad',crawling:'b-accent',enriching:'b-accent',searching:'b-warn',expanding:'b-warn',pending:'b-warn'};return '<span class="badge '+(m[s]||'')+'">'+esc(s)+'</span>';}
+
+// ===== 功能3：GitHub / 协议 摘要（内嵌看板软件页 & 协议页）=====
+const jarr=(j)=>{try{const a=JSON.parse(j||'[]');return Array.isArray(a)?a:[]}catch{return[]}};
+let ghMap={}, protoMap={};
+const expandedSw=new Set(), expandedPr=new Set();
+async function loadGhMap(){
+  try{ const r=await(await fetch('/api/github/list?limit=1000')).json();
+    ghMap={}; (r.list||[]).forEach(x=>{ghMap[x.canonical]=x;}); }catch(e){}
+}
+async function loadProtoMap(){
+  try{ const r=await(await fetch('/api/protocol/list?limit=2000')).json();
+    protoMap={}; (r.list||[]).forEach(x=>{protoMap[x.canonical]=x;}); }catch(e){}
+}
+const portBadge=(v)=>v==1?'<span class="badge b-good">有网口</span>':(v==0?'<span class="badge">无网口</span>':'');
+const srcLabel=(s)=>({github_readme:'GitHub README',agentic_search:'联网搜索',github:'GitHub README',pages:'页面正文'}[s]||s);
+const srcBadge=(s)=>s?'<span class="badge '+(s==='github_readme'||s==='github'?'b-accent':'b-warn')+'">来源:'+esc(srcLabel(s))+'</span>':'';
+const starBadge=(n)=>(n!=null&&n>0)?'<span class="badge b-warn">★ '+num(n)+'</span>':'';
+const confBadge=(c)=>(c!=null)?'<span class="badge">信心 '+(Math.round(c*100))+'%</span>':'';
+
+// 展开行内容
+function ghDetailHtml(canon){
+  const g=ghMap[canon];
+  if(!g||g.status!=='ok'||(!g.summary&&!g.purpose)) return '<span class="muted">暂无摘要 —— 下次爬取到该软件时会自动生成。</span>';
+  const protos=jarr(g.protocols), ports=jarr(g.defaultPorts), deploy=jarr(g.deployment), tech=jarr(g.techStack), hw=jarr(g.hardware);
+  let h='';
+  if(g.purpose) h+='<div class="gh-one"><b>'+esc(g.purpose)+'</b></div>';
+  if(g.summary) h+='<div class="gh-sum">'+esc(g.summary)+'</div>';
+  h+='<div class="gh-meta">'+
+    (g.category?'<span class="badge b-purple">'+esc(g.category)+'</span>':'')+
+    portBadge(g.hasNetworkPort)+
+    protos.map(p=>'<span class="badge b-accent">'+esc(p)+'</span>').join('')+
+    (ports.length?'<span class="badge b-warn">端口 '+esc(ports.join('/'))+'</span>':'')+
+    tech.map(t=>'<span class="badge b-purple">'+esc(t)+'</span>').join('')+
+    hw.map(t=>'<span class="badge">'+esc(t)+'</span>').join('')+
+    deploy.map(d=>'<span class="badge">'+esc(d)+'</span>').join('')+
+    (g.license?'<span class="badge">'+esc(g.license)+'</span>':'')+
+    starBadge(g.stars)+
+    (g.lastActive?'<span class="badge">活跃 '+esc(g.lastActive)+'</span>':'')+
+    (g.vendor?'<span class="badge">'+esc(g.vendor)+'</span>':'')+
+    srcBadge(g.source)+confBadge(g.confidence)+
+    (g.repoUrl?' '+link(g.repoUrl,'仓库'):'')+
+    (g.homepage?' '+link(g.homepage,'主页'):'')+'</div>';
+  return h;
+}
+function protoDetailHtml(canon){
+  const p=protoMap[canon];
+  if(!p||p.status!=='ok'||!p.summary) return '<span class="muted">暂无摘要 —— 下次爬取到该协议时会自动生成。</span>';
+  const bands=jarr(p.bands), uses=jarr(p.uses), sw=jarr(p.relatedSoftware);
+  return '<div class="gh-sum">'+esc(p.summary)+'</div><div class="gh-meta">'+
+    (p.category?'<span class="badge b-purple">'+esc(p.category)+'</span>':'')+
+    bands.map(b=>'<span class="badge b-accent">'+esc(b)+'</span>').join('')+
+    uses.map(u=>'<span class="badge">'+esc(u)+'</span>').join('')+
+    (sw.length?'<span class="badge b-good">软件：'+esc(sw.join('、'))+'</span>':'')+'</div>';
+}
+// 详情卡片（双击）
+function openCard(tableId,canon){
+  let html;
+  if(tableId==='sw'){
+    const g=ghMap[canon]||{};
+    const protos=jarr(g.protocols), ports=jarr(g.defaultPorts), deploy=jarr(g.deployment), tech=jarr(g.techStack), hw=jarr(g.hardware), kw=jarr(g.keywords);
+    html='<h3>'+esc(canon)+'</h3><div class="kv">'+
+      '<span class="kk">类别</span><span>'+(esc(g.category||'')||dash)+'</span>'+
+      '<span class="kk">仓库</span><span>'+(g.repoUrl?link(g.repoUrl):dash)+'</span>'+
+      '<span class="kk">主页</span><span>'+(g.homepage?link(g.homepage):dash)+'</span>'+
+      '<span class="kk">作者/组织</span><span>'+(esc(g.vendor||'')||dash)+'</span>'+
+      '<span class="kk">技术栈</span><span>'+(esc(tech.join('、')||g.language||'')||dash)+'</span>'+
+      '<span class="kk">硬件</span><span>'+(esc(hw.join('、'))||dash)+'</span>'+
+      '<span class="kk">部署</span><span>'+(esc(deploy.join('、'))||dash)+'</span>'+
+      '<span class="kk">许可证</span><span>'+(esc(g.license||'')||dash)+'</span>'+
+      '<span class="kk">网口</span><span>'+(portBadge(g.hasNetworkPort)||dash)+'</span>'+
+      '<span class="kk">默认端口</span><span>'+(esc(ports.join('/'))||dash)+'</span>'+
+      '<span class="kk">协议</span><span>'+(esc(protos.join('、'))||dash)+'</span>'+
+      '<span class="kk">Stars</span><span>'+(g.stars!=null?num(g.stars):dash)+'</span>'+
+      '<span class="kk">最近活跃</span><span>'+(esc(g.lastActive||'')||dash)+'</span>'+
+      '<span class="kk">关键词</span><span>'+(esc(kw.join('、'))||dash)+'</span>'+
+      '<span class="kk">来源/信心</span><span>'+(srcBadge(g.source)||dash)+' '+(g.confidence!=null?(Math.round(g.confidence*100)+'%'):'')+'</span></div>'+
+      '<div class="msum">'+(esc(g.purpose||'')?('<b>'+esc(g.purpose)+'</b><br>'):'')+esc(g.summary||'暂无摘要')+'</div>';
+  }else{
+    const p=protoMap[canon]||{};
+    const bands=jarr(p.bands), uses=jarr(p.uses), sw=jarr(p.relatedSoftware);
+    html='<h3>'+esc(canon)+'</h3><div class="kv">'+
+      '<span class="kk">类别</span><span>'+(esc(p.category||'')||dash)+'</span>'+
+      '<span class="kk">频段</span><span>'+(esc(bands.join('、'))||dash)+'</span>'+
+      '<span class="kk">用途</span><span>'+(esc(uses.join('、'))||dash)+'</span>'+
+      '<span class="kk">常配软件</span><span>'+(esc(sw.join('、'))||dash)+'</span></div>'+
+      '<div class="msum">'+(esc(p.purpose||'')?('<b>'+esc(p.purpose)+'</b><br>'):'')+esc(p.summary||'暂无摘要')+'</div>';
+  }
+  $('#modal-body').innerHTML=html;
+  $('#modal').classList.add('show');
+}
+function closeCard(){ $('#modal').classList.remove('show'); }
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeCard();});
+
+// 单击展开 / 双击卡片（事件委托，兼容 5s 重绘）
+function insertDetail(tableId,tr,canon){
+  if(tr.nextElementSibling&&tr.nextElementSibling.classList.contains('detail-row'))return;
+  const cols=tr.children.length;
+  const html=tableId==='sw'?ghDetailHtml(canon):protoDetailHtml(canon);
+  const dr=document.createElement('tr'); dr.className='detail-row'; dr.dataset.for=canon;
+  dr.innerHTML='<td colspan="'+cols+'">'+html+'</td>';
+  tr.after(dr);
+}
+function toggleDetail(tableId,tr){
+  const canon=tr.dataset.canon; if(!canon)return;
+  const set=tableId==='sw'?expandedSw:expandedPr;
+  const nx=tr.nextElementSibling;
+  if(nx&&nx.classList.contains('detail-row')){ nx.remove(); set.delete(canon); return; }
+  set.add(canon); insertDetail(tableId,tr,canon);
+}
+function reapplyDetails(tableId,set){
+  document.querySelectorAll('#'+tableId+' tbody tr[data-canon]').forEach(tr=>{
+    if(set.has(tr.dataset.canon)) insertDetail(tableId,tr,tr.dataset.canon);
+  });
+}
+function bindRowInteract(tableId){
+  const tb=$('#'+tableId+' tbody'); if(!tb||tb.dataset.bound)return; tb.dataset.bound='1';
+  let timer=null;
+  tb.addEventListener('click',e=>{
+    if(e.target.closest('a'))return;
+    const tr=e.target.closest('tr[data-canon]'); if(!tr)return;
+    clearTimeout(timer); timer=setTimeout(()=>toggleDetail(tableId,tr),230);
+  });
+  tb.addEventListener('dblclick',e=>{
+    const tr=e.target.closest('tr[data-canon]'); if(!tr)return;
+    clearTimeout(timer); openCard(tableId,tr.dataset.canon);
+  });
+}
+
+const statBadge=(s)=>{const m={online:'b-good',offline:'b-bad'};return \`<span class="badge \${m[s]||''}">\${esc(s||'unknown')}</span>\`};
+const accessBadge=(a)=>{const m={open:'b-good',login:'b-warn'};return \`<span class="badge \${m[a]||''}">\${esc(a||'unknown')}</span>\`};
 
 async function tick(){
   let s;
-  try{ s=await (await fetch('/api/snapshot')).json(); }
+  try{ s=await (await fetch('/api/snapshot?recent=200')).json(); }
   catch(e){ $('#ts').textContent='连接失败，重试中…'; return; }
   $('#ts').textContent='更新于 '+time(s.generatedAt);
-  const f=s.frontier,p=s.pages,k=s.keywords,c=s.candidates,e=s.entities;
+  if(s.db)$('#db').textContent=s.db;
+  const f=s.frontier,p=s.pages,sw=s.software,pr=s.protocols,as=s.assets,ag=s.aggregators,ex=s.extraction;
+
   $('#kpis').innerHTML=[
-    kpi('已抓页面',num(p.total),'accent',\`OK \${num(p.ok)} · Keep \${num(p.keep)}\`),
-    kpi('Frontier 待抓',num(f.queued),f.queued?'warn':'', \`抓取中 \${num(f.fetching)} · 完成 \${num(f.done)}\`),
-    kpi('待抽取积压',num(p.extractionBacklog),p.extractionBacklog?'warn':'good','keep 页未抽'),
-    kpi('待搜关键词',num(k.pending),k.pending?'purple':'',\`完成 \${num(k.done)}\`),
-    kpi('候选 URL',num(c.pending),c.pending?'accent':'',\`入队 \${num(c.enqueued)} · 淘汰 \${num(c.rejected)}\`),
-    kpi('实体注册表',num(e.total),'good',\`实例 \${num(e.instances)} · 待复核 \${num(e.needsReview)}\`),
+    kpi('软件/代码',num(sw.total),'accent',\`带仓库 \${num(sw.withRepo)} · 待复核 \${num(sw.needsReview)}\`),
+    kpi('协议',num(pr.total),'purple',pr.byCategory.length+' 类'),
+    kpi('资产（可达实例）',num(as.total),'good',\`带端口 \${num(as.withPort)} · 带IP \${num(as.withIp)}\`),
+    kpi('聚合站',num(ag.total),'pink',ag.byType.map(x=>x.aggType).slice(0,3).join(' / ')||'-'),
+    kpi('已抽取页',num(ex.total),'',\`相关 \${num(ex.relevantAbove)} · 低相关 \${num(ex.relevantBelow)}\`),
+    kpi('已抓页面',num(p.total),'',\`Keep \${num(p.keep)} · 待抽 \${num(p.extractionBacklog)}\`),
+    kpi('Frontier 待抓',num(f.queued),f.queued?'warn':'',\`抓取中 \${num(f.fetching)} · 完成 \${num(f.done)}\`),
+    kpi('抽取“在线”标记',num(as.online),'warn','模型抽取值·非探活'),
   ].join('');
 
-  $('#flow').innerHTML=[
-    \`<div class="stage"><h3>① 抓取</h3><div class="tag">focus-crawl · 消费 frontier</div><div class="nums">
-       <div class="n"><b>\${num(f.queued)}</b><span>待抓</span></div>
-       <div class="n"><b>\${num(f.fetching)}</b><span>抓取中</span></div>
-       <div class="n"><b>\${num(f.done)}</b><span>完成</span></div></div></div>\`,
-    \`<div class="stage"><h3>② Flash 抽取</h3><div class="tag">extract · keep 页→实体/related</div><div class="nums">
-       <div class="n"><b>\${num(p.extractionBacklog)}</b><span>待抽</span></div>
-       <div class="n"><b>\${num(e.total)}</b><span>实体</span></div>
-       <div class="n"><b>\${num(e.instances)}</b><span>实例</span></div></div></div>\`,
-    \`<div class="stage"><h3>③ 搜索扩展</h3><div class="tag">search-expand · 关键词→Serper</div><div class="nums">
-       <div class="n"><b>\${num(k.pending)}</b><span>待搜</span></div>
-       <div class="n"><b>\${num(k.done)}</b><span>已搜</span></div></div></div>\`,
-    \`<div class="stage"><h3>④ 打分入队</h3><div class="tag">score-candidates · 候选→frontier</div><div class="nums">
-       <div class="n"><b>\${num(c.pending)}</b><span>待打分</span></div>
-       <div class="n"><b>\${num(c.enqueued)}</b><span>入队</span></div>
-       <div class="n"><b>\${num(c.rejected)}</b><span>淘汰</span></div></div></div>\`,
-  ].join('');
+  $('#tab-sw').textContent=num(sw.total);
+  $('#tab-pr').textContent=num(pr.total);
+  $('#tab-as').textContent=num(as.total);
+  $('#tab-ag').textContent=num(ag.total);
 
+  // 软件
+  bars($('#swByCat'),sw.byCategory,(r)=>r.category);
+  bars($('#swMeta'),synth([
+    {k:'有代码仓库',count:sw.withRepo},{k:'待人工复核',count:sw.needsReview},{k:'软件总数',count:sw.total},
+  ]),(r)=>r.k);
+  fill('sw',s.softwareList.map(x=>{const g=ghMap[x.canonical];const mk=(g&&g.status==='ok')?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${esc(x.lang||'')||dash}</td><td>\${esc(x.license||'')||dash}</td><td>\${link(x.repoUrl)}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td><td>\${x.needsReview?'<span class="badge b-warn">待复核</span>':dash}</td></tr>\`}),10);
+  bindRowInteract('sw'); reapplyDetails('sw',expandedSw);
+
+  // 协议
+  bars($('#prByCat'),pr.byCategory,(r)=>r.category);
+  fill('pr',s.protocolList.map(x=>{const p=protoMap[x.canonical];const mk=(p&&p.status==='ok')?'<span class="badge b-good">有摘要</span>':dash;return \`<tr data-canon="\${esc(x.canonical)}"><td><span class="muted">▸</span> <b>\${esc(x.canonical)}</b></td><td><span class="badge b-purple">\${esc(x.category||'其他')}</span></td><td>\${num(x.mentionCount)}</td><td>\${mk}</td></tr>\`}),4);
+  bindRowInteract('pr'); reapplyDetails('pr',expandedPr);
+
+  // 资产
+  bars($('#asBySw'),as.bySoftware,(r)=>r.software);
+  bars($('#asInfo'),synth([
+    {k:'带端口',count:as.withPort},{k:'带IP',count:as.withIp},
+    {k:'抽取在线',count:as.online},{k:'抽取离线',count:as.offline},{k:'状态未知',count:as.unknown},
+  ]),(r)=>r.k);
+  fill('as',s.assetList.map(x=>\`<tr><td title="\${esc(x.software)}"><b>\${esc(x.software||'(未知)')}</b></td><td title="\${esc(x.url)}">\${link(x.url)}</td><td>\${esc(x.host||'')||dash}</td><td>\${x.port??dash}</td><td>\${esc(x.ip||'')||dash}</td><td>\${esc(x.version||'')||dash}</td><td>\${esc(x.operator||'')||dash}</td><td title="\${esc(x.location)}">\${esc(x.location||'')||dash}</td><td>\${accessBadge(x.access)}</td><td>\${statBadge(x.onlineStatus)}</td></tr>\`),10);
+
+  // 聚合站
+  bars($('#agByType'),ag.byType,(r)=>r.aggType);
+  fill('ag',s.aggregatorList.map(x=>{
+    let ls='';try{ls=(JSON.parse(x.listsSoftware||'[]')||[]).join(', ')}catch{ls=x.listsSoftware||''}
+    return \`<tr><td><b>\${esc(x.domain||'')||dash}</b></td><td><span class="badge b-pink">\${esc(x.aggType||'?')}</span></td><td>\${num(x.listedCount)}</td><td title="\${esc(ls)}">\${esc(ls)||dash}</td><td>\${link(x.url)}</td><td class="muted">\${time(x.updatedAt)}</td></tr>\`;
+  }),6);
+
+  // 流水线
   bars($('#bySource'),s.frontierBySource,(r)=>r.source);
-  bars($('#byKind'),e.byKind,(r)=>r.kind);
-
-  fill('pages',s.recentPages.map(x=>\`<tr><td title="\${esc(x.url)}">\${esc(short(x.url))}</td><td>\${esc(x.domain||'-')}</td><td>\${classifyBadge(x)}</td><td>\${x.source?esc(x.source):'<span class=muted>-</span>'}</td><td>\${x.extracted?'<span class="badge b-ok">已抽</span>':'<span class="muted">-</span>'}</td><td class="muted">\${time(x.fetchedAt)}</td></tr>\`),6);
-  fill('cands',s.recentCandidates.map(x=>\`<tr><td title="\${esc(x.url)}">\${esc(short(x.url))}</td><td>\${kindBadge(x.kind)}</td><td class="muted" title="\${esc(x.origin)}">\${esc((x.origin||'').slice(0,28)||'-')}</td><td>\${statBadge(x.status)}</td><td>\${x.score==null?'-':x.score.toFixed(2)}</td><td class="muted">\${time(x.createdAt)}</td></tr>\`),6);
-  fill('ents',s.recentEntities.map(x=>\`<tr><td>\${esc(x.canonical)}</td><td><span class="badge">\${esc(x.kind)}</span></td><td>\${esc(x.layer||'-')}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td><td>\${x.needsReview?'<span class="badge b-pending">待复核</span>':'-'}</td><td class="muted">\${time(x.updatedAt)}</td></tr>\`),7);
+  bars($('#byClass'),ex.byClass,(r)=>r.pageClass);
   fill('runs',s.runs.map(x=>\`<tr><td class="muted">\${time(x.startedAt)}</td><td>\${esc(x.mode)}</td><td>\${num(x.fetched)}</td><td>\${num(x.ok)}</td><td>\${num(x.keep)}</td><td>\${pct(x.harvestRate)}</td><td>\${num(x.asset)}</td><td>\${num(x.discovery)}</td><td>\${num(x.enqueued)}</td><td>\${num(x.blocked)}</td><td class="muted">\${dur(x.durationMs)}</td></tr>\`),11);
 }
-tick();
-setInterval(tick, 3000);
+Promise.all([loadGhMap(),loadProtoMap()]).then(tick);
+setInterval(tick, 5000);
 </script>
 </body>
 </html>`;
