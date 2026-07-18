@@ -28,3 +28,4 @@ __pycache__/
 *.safetensors
 *.gguf
 *.onnx
+.env.bak.*
