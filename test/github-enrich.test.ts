@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeCategory, repoMatchesName, parseGithubRepo } from '../src/github/enrich.js';
+import { normalizeCategory, repoMatchesName, parseGithubRepo, ghRateIntervals } from '../src/github/enrich.js';
 
 describe('normalizeCategory', () => {
   it('英文/近义词归一化到定稿中文类别', () => {
@@ -45,6 +45,17 @@ describe('repoMatchesName', () => {
   it('短名(<4)要求仓库名段精确等于', () => {
     expect(repoMatchesName('fm', 'user/fm')).toBe(true);
     expect(repoMatchesName('fm', 'user/fmradio')).toBe(false);
+  });
+});
+
+describe('ghRateIntervals', () => {
+  it('有 token 用较快间隔，无 token 显著放慢防 403', () => {
+    const withTok = ghRateIntervals(true);
+    const noTok = ghRateIntervals(false);
+    expect(withTok.search).toBeLessThan(noTok.search);
+    expect(withTok.core).toBeLessThan(noTok.core);
+    expect(withTok.search).toBeGreaterThanOrEqual(2000); // 认证 search 30/min 上限
+    expect(noTok.core).toBeGreaterThanOrEqual(60000); // 未认证 core 60/时
   });
 });
 

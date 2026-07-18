@@ -51,9 +51,20 @@ class RateGate {
   }
 }
 
-// GitHub 搜索接口硬限 30 次/分钟 → ~2.2s 一次；README 走 core(5000/时)，留 ~75 次/分钟余量。
-const searchGate = new RateGate(2200);
-const readmeGate = new RateGate(800);
+/**
+ * 按是否带 GITHUB_TOKEN 选限速间隔（毫秒）。GitHub 硬限：
+ *   search  认证 30/min→2s，未认证 10/min→6s；
+ *   core(README/元数据) 认证 5000/时≈720ms，未认证 60/时→60s。
+ * 无 token 时必须显著放慢，否则很快触发 403 二级限速。请求保持串行（官方建议避免并发以免二级限速）。
+ */
+export function ghRateIntervals(hasToken: boolean): { search: number; core: number } {
+  return hasToken ? { search: 2000, core: 720 } : { search: 6000, core: 60000 };
+}
+
+const HAS_GH_TOKEN = !!process.env.GITHUB_TOKEN?.trim();
+const { search: SEARCH_INTERVAL_MS, core: CORE_INTERVAL_MS } = ghRateIntervals(HAS_GH_TOKEN);
+const searchGate = new RateGate(SEARCH_INTERVAL_MS);
+const readmeGate = new RateGate(CORE_INTERVAL_MS);
 
 /** 简单并发池：最多 concurrency 个 worker 并行消费 items。 */
 export async function runPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
