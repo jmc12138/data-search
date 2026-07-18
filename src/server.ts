@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import pc from 'picocolors';
 import { settings } from './config.js';
@@ -53,9 +54,21 @@ export interface ServerArgs {
   host: string;
 }
 
+/** 发送响应体：客户端支持且体积超过 1KB 时 gzip 压缩（看板全量列表约 2MB，压缩后显著加快慢链路加载）。 */
+function sendBody(res: ServerResponse, code: number, headers: Record<string, string>, body: string): void {
+  const accept = String(res.req?.headers['accept-encoding'] ?? '');
+  if (body.length > 1024 && /\bgzip\b/.test(accept)) {
+    const buf = gzipSync(Buffer.from(body, 'utf8'));
+    res.writeHead(code, { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    res.end(buf);
+    return;
+  }
+  res.writeHead(code, headers);
+  res.end(body);
+}
+
 function sendJson(res: ServerResponse, code: number, obj: unknown): void {
-  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(JSON.stringify(obj));
+  sendBody(res, code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, JSON.stringify(obj));
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -217,8 +230,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
   const method = req.method ?? 'GET';
 
   if (method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(DASHBOARD_HTML);
+    sendBody(res, 200, { 'content-type': 'text/html; charset=utf-8' }, DASHBOARD_HTML);
     return;
   }
 
@@ -235,8 +247,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
         body = JSON.stringify({ ...buildSnapshot(db, { recent, minRelevance }), db: dbPath });
         snapshotCache.set(cacheKey, { at: Date.now(), body });
       }
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(body);
+      sendBody(res, 200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body);
     } catch (e) {
       sendJson(res, 500, { error: (e as Error).message });
     }
@@ -252,12 +263,11 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       const csv = exportCsv(db, type);
       const stamp = new Date().toISOString().slice(0, 10);
-      res.writeHead(200, {
+      sendBody(res, 200, {
         'content-type': 'text/csv; charset=utf-8',
         'content-disposition': `attachment; filename="${type}-${stamp}.csv"`,
         'cache-control': 'no-store',
-      });
-      res.end(csv);
+      }, csv);
     } catch (e) {
       sendJson(res, 500, { error: (e as Error).message });
     }
