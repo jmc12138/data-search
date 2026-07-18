@@ -5,8 +5,24 @@ import { settings } from './config.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
-import { buildSnapshot } from './dashboard/data.js';
+import { buildSnapshot, exportCsv, type ExportType } from './dashboard/data.js';
 import { DASHBOARD_HTML } from './dashboard/page.js';
+import {
+  keywordSearch,
+  vectorSearch,
+  rebuildFts,
+  collectDocs,
+  rebuildVec,
+  indexStats,
+  type SearchHit,
+} from './search/store.js';
+import { hybridSearch, agenticSearch } from './search/agent.js';
+import { startCrawlJob, activeJob, listJobs, jobLogTail, jobProgress, ensureJobTable } from './crawl-job.js';
+import { runGithubEnrich, githubStats, githubList, ensureGithubTable, type EnrichStats } from './github/enrich.js';
+import { runProtocolSummarize, protocolStats, protocolList, ensureProtocolTable, type ProtoStats } from './protocol/summary.js';
+
+const EXPORT_TYPES: ExportType[] = ['software', 'protocol', 'asset', 'aggregator'];
+const SEARCH_KINDS = new Set(['all', 'software', 'protocol', 'asset', 'aggregator', 'page', 'github']);
 
 type DB = InstanceType<typeof Database>;
 
@@ -14,47 +30,379 @@ type DB = InstanceType<typeof Database>;
 const SNAPSHOT_TTL_MS = 5000;
 const snapshotCache = new Map<string, { at: number; body: string }>();
 
+/** 后台任务状态（向量重建 / GitHub 富集）——单进程内存态，供前端轮询。 */
+const reindexState = { running: false, startedAt: '' as string, fts: 0, vec: 0, error: '' as string, at: '' as string };
+const githubState = {
+  running: false,
+  startedAt: '' as string,
+  stats: null as EnrichStats | null,
+  error: '' as string,
+  at: '' as string,
+};
+const protocolState = {
+  running: false,
+  startedAt: '' as string,
+  stats: null as ProtoStats | null,
+  error: '' as string,
+  at: '' as string,
+};
+
 export interface ServerArgs {
   db: string;
   port: number;
   host: string;
 }
 
-/** 处理单个请求：/ 返回看板 HTML；/api/snapshot 返回聚合 JSON；其余 404。 */
+function sendJson(res: ServerResponse, code: number, obj: unknown): void {
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 1_000_000) {
+        reject(new Error('请求体过大'));
+        req.destroy();
+        return;
+      }
+      data += c;
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+/** 后台重建向量索引（FTS 已同步建好）；BGE 不可用则记录错误。 */
+function startReindex(db: DB): void {
+  if (reindexState.running) return;
+  reindexState.running = true;
+  reindexState.startedAt = new Date().toISOString();
+  reindexState.error = '';
+  void (async () => {
+    try {
+      const docs = collectDocs(db);
+      reindexState.fts = rebuildFts(db, docs);
+      reindexState.vec = await rebuildVec(db, docs);
+    } catch (e) {
+      reindexState.error = (e as Error).message;
+    } finally {
+      reindexState.running = false;
+      reindexState.at = new Date().toISOString();
+    }
+  })();
+}
+
+function startGithubEnrich(db: DB, limit: number, onlyMissing: boolean): void {
+  if (githubState.running) return;
+  githubState.running = true;
+  githubState.startedAt = new Date().toISOString();
+  githubState.error = '';
+  void (async () => {
+    try {
+      githubState.stats = await runGithubEnrich(db, {
+        limit,
+        onlyMissing,
+        allowSearch: true,
+        concurrency: Number(process.env.GH_CONC) || 40,
+        onProgress: (s) => {
+          githubState.stats = s;
+        },
+      });
+    } catch (e) {
+      githubState.error = (e as Error).message;
+    } finally {
+      githubState.running = false;
+      githubState.at = new Date().toISOString();
+    }
+  })();
+}
+
+function startProtocolSummarize(db: DB, limit: number, onlyMissing: boolean): void {
+  if (protocolState.running) return;
+  protocolState.running = true;
+  protocolState.startedAt = new Date().toISOString();
+  protocolState.error = '';
+  void (async () => {
+    try {
+      protocolState.stats = await runProtocolSummarize(db, {
+        limit,
+        onlyMissing,
+        concurrency: Number(process.env.PR_CONC) || 60,
+        onProgress: (s) => {
+          protocolState.stats = s;
+        },
+      });
+    } catch (e) {
+      protocolState.error = (e as Error).message;
+    } finally {
+      protocolState.running = false;
+      protocolState.at = new Date().toISOString();
+    }
+  })();
+}
+
+async function handleSearch(db: DB, url: URL, res: ServerResponse): Promise<void> {
+  const q = (url.searchParams.get('q') ?? '').trim();
+  const mode = url.searchParams.get('mode') ?? 'keyword';
+  const kind = url.searchParams.get('kind') ?? 'all';
+  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20));
+  if (!q) return sendJson(res, 400, { error: 'q 不能为空' });
+  if (!SEARCH_KINDS.has(kind)) return sendJson(res, 400, { error: `kind 非法：${kind}` });
+  try {
+    if (mode === 'all') {
+      // 一次调用并行跑三种检索，三组结果一起返回。
+      const [keyword, ragRes, agentic] = await Promise.all([
+        Promise.resolve().then(() => keywordSearch(db, q, kind, limit)),
+        (async () => {
+          const vec: SearchHit[] = await vectorSearch(db, q, kind, limit);
+          const hits = vec.length ? vec : keywordSearch(db, q, kind, limit);
+          const note = vec.length ? '' : 'BGE 向量索引不可用或为空，已回退关键词检索。请先「重建索引」。';
+          return { hits, note };
+        })(),
+        agenticSearch(db, q, kind, limit),
+      ]);
+      return sendJson(res, 200, {
+        mode,
+        q,
+        kind,
+        keyword: { hits: keyword },
+        rag: ragRes,
+        agentic,
+      });
+    }
+    if (mode === 'quick') {
+      // 只跑关键词 + 向量（秒回）；agentic 由前端单独异步请求。
+      const [keyword, ragRes] = await Promise.all([
+        Promise.resolve().then(() => keywordSearch(db, q, kind, limit)),
+        (async () => {
+          const vec: SearchHit[] = await vectorSearch(db, q, kind, limit);
+          const hits = vec.length ? vec : keywordSearch(db, q, kind, limit);
+          const note = vec.length ? '' : 'BGE 向量索引不可用或为空，已回退关键词检索。请先「重建索引」。';
+          return { hits, note };
+        })(),
+      ]);
+      return sendJson(res, 200, { mode, q, kind, keyword: { hits: keyword }, rag: ragRes });
+    }
+    if (mode === 'keyword') {
+      const hits = keywordSearch(db, q, kind, limit);
+      return sendJson(res, 200, { mode, q, kind, hits });
+    }
+    if (mode === 'rag') {
+      const vec: SearchHit[] = await vectorSearch(db, q, kind, limit);
+      const hits = vec.length ? vec : keywordSearch(db, q, kind, limit);
+      const note = vec.length ? '' : 'BGE 向量索引不可用或为空，已回退关键词检索。请先「重建索引」。';
+      return sendJson(res, 200, { mode, q, kind, hits, note });
+    }
+    if (mode === 'hybrid') {
+      const hits = await hybridSearch(db, q, kind, limit);
+      return sendJson(res, 200, { mode, q, kind, hits });
+    }
+    if (mode === 'agentic') {
+      const r = await agenticSearch(db, q, kind, limit);
+      return sendJson(res, 200, { mode, q, kind, ...r });
+    }
+    return sendJson(res, 400, { error: `mode 必须是 keyword|rag|hybrid|agentic` });
+  } catch (e) {
+    return sendJson(res, 500, { error: (e as Error).message });
+  }
+}
+
+/** 处理单个请求。 */
 export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res: ServerResponse): void {
   const url = new URL(req.url ?? '/', 'http://localhost');
-  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+  const method = req.method ?? 'GET';
+
+  if (method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(DASHBOARD_HTML);
     return;
   }
-  if (req.method === 'GET' && url.pathname === '/api/snapshot') {
+
+  if (method === 'GET' && url.pathname === '/api/snapshot') {
     try {
-      const recent = Number(url.searchParams.get('recent')) || 20;
+      const recent = Number(url.searchParams.get('recent')) || 50;
       const cacheKey = `${dbPath}\u0000${recent}`;
       const cached = snapshotCache.get(cacheKey);
       let body: string;
       if (cached && Date.now() - cached.at < SNAPSHOT_TTL_MS) {
         body = cached.body;
       } else {
-        body = JSON.stringify({ ...buildSnapshot(db, { recent }), db: dbPath });
+        const minRelevance = settings.EXTRACT?.MIN_RELEVANCE ?? 0.5;
+        body = JSON.stringify({ ...buildSnapshot(db, { recent, minRelevance }), db: dbPath });
         snapshotCache.set(cacheKey, { at: Date.now(), body });
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(body);
     } catch (e) {
-      res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: (e as Error).message }));
+      sendJson(res, 500, { error: (e as Error).message });
     }
     return;
   }
-  res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify({ error: 'not found' }));
+
+  if (method === 'GET' && url.pathname === '/api/export') {
+    const type = (url.searchParams.get('type') ?? '') as ExportType;
+    if (!EXPORT_TYPES.includes(type)) {
+      sendJson(res, 400, { error: `type 必须是 ${EXPORT_TYPES.join('|')}` });
+      return;
+    }
+    try {
+      const csv = exportCsv(db, type);
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.writeHead(200, {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-disposition': `attachment; filename="${type}-${stamp}.csv"`,
+        'cache-control': 'no-store',
+      });
+      res.end(csv);
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+
+  // ---------- 搜索（功能1）----------
+  if (method === 'GET' && url.pathname === '/api/search') {
+    void handleSearch(db, url, res);
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/search/stats') {
+    try {
+      sendJson(res, 200, { index: indexStats(db), reindex: reindexState });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'POST' && url.pathname === '/api/search/reindex') {
+    startReindex(db);
+    sendJson(res, 202, { started: true, state: reindexState });
+    return;
+  }
+
+  // ---------- 爬取（功能2）----------
+  if (method === 'POST' && url.pathname === '/api/crawl') {
+    void (async () => {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as { question?: string; crawlPages?: number; budget?: number };
+        const question = (body.question ?? '').trim();
+        if (!question) return sendJson(res, 400, { error: 'question 不能为空' });
+        const jobId = await startCrawlJob(db, question, {
+          dbPath,
+          crawlPages: body.crawlPages,
+          budgetUsd: body.budget,
+        });
+        sendJson(res, 202, { jobId });
+      } catch (e) {
+        sendJson(res, 409, { error: (e as Error).message });
+      }
+    })();
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/crawl/status') {
+    try {
+      const jobId = url.searchParams.get('job');
+      const active = activeJob(db);
+      // 爬取/富集阶段返回实时进度（抓取页数、抽取 backlog、富集进度）。
+      const progress = active && jobId === active.jobId ? jobProgress(db, active.jobId) : null;
+      sendJson(res, 200, {
+        active,
+        jobs: listJobs(db, 20),
+        log: jobId ? jobLogTail(db, jobId) : '',
+        progress,
+      });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+
+  // ---------- GitHub 摘要（功能3）----------
+  if (method === 'POST' && url.pathname === '/api/github/enrich') {
+    void (async () => {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as { limit?: number; onlyMissing?: boolean };
+        const limit = Math.min(200, Math.max(1, Number(body.limit) || 20));
+        startGithubEnrich(db, limit, body.onlyMissing ?? true);
+        sendJson(res, 202, { started: true, state: githubState });
+      } catch (e) {
+        sendJson(res, 500, { error: (e as Error).message });
+      }
+    })();
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/github/status') {
+    try {
+      sendJson(res, 200, { state: githubState, stats: githubStats(db) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/github/list') {
+    try {
+      const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 200));
+      sendJson(res, 200, { list: githubList(db, limit), stats: githubStats(db) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+
+  // ---------- 协议摘要 ----------
+  if (method === 'POST' && url.pathname === '/api/protocol/summarize') {
+    void (async () => {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}') as { limit?: number; onlyMissing?: boolean };
+        const limit = Math.min(500, Math.max(1, Number(body.limit) || 20));
+        startProtocolSummarize(db, limit, body.onlyMissing ?? true);
+        sendJson(res, 202, { started: true, state: protocolState });
+      } catch (e) {
+        sendJson(res, 500, { error: (e as Error).message });
+      }
+    })();
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/protocol/status') {
+    try {
+      sendJson(res, 200, { state: protocolState, stats: protocolStats(db) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/protocol/list') {
+    try {
+      const limit = Math.min(2000, Math.max(1, Number(url.searchParams.get('limit')) || 1000));
+      sendJson(res, 200, { list: protocolList(db, limit), stats: protocolStats(db) });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+
+  sendJson(res, 404, { error: 'not found' });
 }
 
 export function runServer(args: ServerArgs): ReturnType<typeof createServer> {
   const db = new Database(args.db);
   applySchema(db);
+  // 建好新功能所需的表（幂等）。
+  ensureJobTable(db);
+  ensureGithubTable(db);
+  ensureProtocolTable(db);
+  // 启动即同步重建 FTS（快）。向量索引很吃 CPU，仅当库里为空时才后台构建一次
+  // （结果落库 search_vec，跨重启复用）；数据更新后由前端「重建索引」按钮手动触发。
+  try {
+    rebuildFts(db, collectDocs(db));
+    if (indexStats(db).vec === 0) startReindex(db);
+  } catch (e) {
+    console.error(pc.yellow(`[search] FTS 初始化失败: ${(e as Error).message}`));
+  }
+
   const server = createServer((req, res) => handleRequest(db, args.db, req, res));
   server.listen(args.port, args.host, () => {
     console.log(pc.bold(`\n=== 发现引擎看板 ===`));

@@ -116,6 +116,20 @@ export const config = {
   DB_PATH: 'data/search.db', // SQLite 路径
   LOG_DIR: 'data/logs', // 审计日志目录（每 run 一子目录）
 
+  // ---- flash 抽取（导航四项：软件/协议/资产/聚合站）----
+  EXTRACT: {
+    MIN_RELEVANCE: 0.5, // 页面领域相关度闸门：低于此只落抽取记录、不建实体/实例（止通用技术噪声）
+    // 通用技术黑名单：OS/语言/容器/代码托管/通用库等，不作为软件/协议实体入库。
+    GENERIC_BLOCKLIST: [
+      'docker', 'kubernetes', 'k8s', 'linux', 'ubuntu', 'debian', 'centos', 'fedora', 'freebsd', 'openbsd',
+      'windows', 'macos', 'ios', 'android', 'python', 'cpython', 'java', 'openjdk', 'javascript', 'typescript',
+      'nodejs', 'node.js', 'golang', 'go', 'rust', 'swift', 'php', 'ruby', 'perl', 'c++', 'c#', '.net',
+      'webassembly', 'wasm', 'bhyve', 'openzfs', 'zfs', 'git', 'github', 'gitlab', 'bitbucket', 'sourceforge',
+      'nginx', 'apache', 'httpd', 'mysql', 'mariadb', 'postgresql', 'postgres', 'sqlite', 'redis', 'mongodb',
+      'openssl', 'tensorflow', 'pytorch', 'numpy', 'html', 'css', 'json', 'xml', 'http', 'https', 'tcp', 'udp',
+    ] as string[],
+  },
+
   // ---- 抓取黑名单域名（社交/视频/电商等，retrieveAndRank 过滤，不爬不存）----
   BLACKLIST_DOMAINS: [
     'youtube.com', 'youtu.be', 'facebook.com', 'fb.com', 'twitter.com', 'x.com', 't.co',
