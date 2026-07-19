@@ -114,6 +114,8 @@ CREATE TABLE IF NOT EXISTS page_extractions (
   assets_json           TEXT,          -- JSON 数组：③ 资产(可达实例)
   aggregator_json       TEXT,          -- JSON 对象：④ 聚合站
   discovery_json        TEXT,          -- 旧字段（保留兼容，新抽取写 null）
+  primary_domain        TEXT,          -- 主领域 slug（domains.domain_id，见 src/domains.ts）
+  domains_json          TEXT,          -- JSON 数组：本页命中的全部领域 slug
   related_urls_json     TEXT,          -- JSON 数组：回灌 frontier 的相关链接
   keywords_json         TEXT,          -- JSON 数组
   extraction_confidence REAL,
@@ -138,6 +140,7 @@ CREATE TABLE IF NOT EXISTS entities (
   license         TEXT,                -- 软件许可证
   lang            TEXT,                -- 软件主要编程语言
   favicon_hash    TEXT,                -- 供互联网测绘（FOFA/Shodan）
+  first_batch_id  TEXT,                -- 首次发现该实体的爬取批次（crawl_batches.batch_id）
   instance_count  INTEGER DEFAULT 0,
   mention_count   INTEGER DEFAULT 0,
   needs_review    INTEGER DEFAULT 0,   -- 低置信/歧义新建，待人工确认
@@ -183,10 +186,13 @@ CREATE TABLE IF NOT EXISTS asset_instances (  -- 具体活体实例（隶属某�
   fp_server     TEXT,                  -- 测绘指纹：Server/banner
   fp_path       TEXT,                  -- 测绘指纹：特征路径
   source        TEXT,                  -- extract|directory|survey
+  domain_id     TEXT,                  -- 所属领域 slug（domains.domain_id）
+  batch_id      TEXT,                  -- 发现该实例的爬取批次
   first_seen    TEXT,
   updated_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_asset_instances_entity ON asset_instances(entity_id);
+CREATE INDEX IF NOT EXISTS idx_asset_instances_domain ON asset_instances(domain_id);
 
 -- ④ 聚合站：列出大量实例的目录/地图/接收机列表/论坛（每页一行）。
 CREATE TABLE IF NOT EXISTS aggregators (
@@ -198,10 +204,52 @@ CREATE TABLE IF NOT EXISTS aggregators (
   listed_endpoints TEXT,               -- JSON 数组：本页直接看到的实例地址
   listed_count     INTEGER DEFAULT 0,
   evidence         TEXT,
+  domain_id        TEXT,               -- 所属领域 slug（domains.domain_id）
+  batch_id         TEXT,               -- 发现批次
   first_seen       TEXT,
   updated_at       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_aggregators_domain ON aggregators(domain);
+CREATE INDEX IF NOT EXISTS idx_aggregators_domain_id ON aggregators(domain_id);
+
+-- ===== 领域/主题维度（可扩展、支持层级、与 kind 正交）。见 src/domains.ts =====
+CREATE TABLE IF NOT EXISTS domains (      -- 主题词表：加新领域只插数据、不改代码
+  domain_id     TEXT PRIMARY KEY,        -- slug: satellite_sdr / underwater_acoustic / ...
+  name_zh       TEXT NOT NULL,
+  name_en       TEXT,
+  parent_id     TEXT,                    -- 层级父域（如 hydrophone→underwater_acoustic）
+  description   TEXT,
+  keywords_json TEXT,                    -- 该域判定关键词（规则/回填/检索加权用）
+  created_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS entity_domains (  -- 实体 ↔ 领域 多对多（一个实体可属多个域）
+  entity_id  TEXT NOT NULL,
+  domain_id  TEXT NOT NULL,
+  confidence REAL,
+  source     TEXT,                          -- extract | rule | manual
+  first_seen TEXT,
+  PRIMARY KEY (entity_id, domain_id)
+);
+CREATE INDEX IF NOT EXISTS idx_entity_domains_domain ON entity_domains(domain_id);
+
+CREATE TABLE IF NOT EXISTS categories (      -- 每个 (kind, domain) 的分类词表；加领域=插数据
+  kind          TEXT NOT NULL,             -- software | protocol | hardware
+  domain_id     TEXT,                       -- NULL=通用
+  category_slug TEXT NOT NULL,
+  name_zh       TEXT,
+  PRIMARY KEY (kind, domain_id, category_slug)
+);
+
+CREATE TABLE IF NOT EXISTS crawl_batches (   -- 每次「新目标走一遍流程」的批次溯源
+  batch_id     TEXT PRIMARY KEY,
+  topic        TEXT,
+  domains_json TEXT,
+  seed_file    TEXT,
+  budget_usd   REAL,
+  started_at   TEXT,
+  note         TEXT
+);
 
 -- 线2 出口A：flash 抽取发现"新软件/实体"→生成的待搜索关键词队列（线3 search-expand 消费）。
 CREATE TABLE IF NOT EXISTS search_keywords (

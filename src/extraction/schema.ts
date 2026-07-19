@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
 /**
- * 实体类别。本项目导航只关心两类**实体**：软件(software) 与 协议(protocol)。
- * 其余历史枚举值(hardware/org/service/product/implementation)保留以兼容旧数据与种子文件，
- * 但新抽取只会产出 software / protocol 两类实体（硬件仅作软件/实例的轻标签，不再建实体）。
+ * 实体类别。导航实体：软件(software)、协议(protocol)、硬件/设备(hardware)。
+ * 硬件已升为一等实体（水听器/声学 modem/声呐/接收机等）。
+ * 其余历史枚举值(org/service/product/implementation)保留以兼容旧数据与种子文件。
  */
 export const ENTITY_KINDS = [
   'software',
@@ -48,11 +48,21 @@ export const SOFTWARE_CATEGORIES = [
 ] as const;
 export const PROTOCOL_CATEGORIES = ['数字语音', '数据链', '遥测', '定位', '图像', '时频', '其他'] as const;
 
+/**
+ * category 由「硬编码 enum」放宽为「自由字符串（受控词表在 categories 表校验/分组）」，
+ * 让新领域（水声/潜艇…）能带自己的分类而不改代码。空值兜底 '其他'。
+ */
+const categoryStr = z
+  .union([z.string(), z.null()])
+  .transform((s) => (s === null ? '' : String(s).trim()))
+  .transform((s) => (nonEmpty(s) ? s : '其他'))
+  .catch('其他');
+
 /** ① 软件（代码）。 */
 export const softwareSchema = z.object({
   name: cleanStr,
   canonical: optStr,
-  category: z.enum(SOFTWARE_CATEGORIES).catch('其他'),
+  category: categoryStr,
   repo_url: optStr,
   homepage: optStr,
   vendor_or_org: optStr,
@@ -68,10 +78,21 @@ export type ExtractedSoftware = z.infer<typeof softwareSchema>;
 export const protocolSchema = z.object({
   name: cleanStr,
   canonical: optStr,
-  category: z.enum(PROTOCOL_CATEGORIES).catch('其他'),
+  category: categoryStr,
   evidence: optStr,
 });
 export type ExtractedProtocol = z.infer<typeof protocolSchema>;
+
+/** ①b 硬件/设备（水听器/声学 modem/声呐/接收机等，作为一等实体）。 */
+export const hardwareSchema = z.object({
+  name: cleanStr,
+  canonical: optStr,
+  category: categoryStr,
+  vendor_or_org: optStr,
+  homepage: optStr,
+  evidence: optStr,
+});
+export type ExtractedHardware = z.infer<typeof hardwareSchema>;
 
 /** 资产测绘指纹（供 FOFA/Shodan 找同类实例）。 */
 export const fingerprintSchema = z
@@ -132,8 +153,12 @@ export const extractionSchema = z.object({
   language: optStr,
   software: z.array(softwareSchema).catch([]),
   protocols: z.array(protocolSchema).catch([]),
+  hardware: z.array(hardwareSchema).catch([]),
   assets: z.array(assetSchema).catch([]),
   aggregator: aggregatorSchema,
+  // 领域维度（LLM 额外信号；规则分类器仍是回填/兜底的主力，见 src/domains.ts）
+  primary_domain: optStr,
+  domains: z.array(z.string()).catch([]),
   related_urls: z.array(relatedUrlSchema).catch([]),
   keywords: z.array(z.string()).catch([]),
   extraction_confidence: z.number().min(0).max(1).catch(0.5),

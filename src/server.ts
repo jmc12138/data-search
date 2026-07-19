@@ -6,7 +6,7 @@ import { settings } from './config.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
-import { buildSnapshot, exportCsv, softwarePage, protocolPage, type ExportType } from './dashboard/data.js';
+import { buildSnapshot, exportCsv, softwarePage, protocolPage, hardwarePage, domainOptions, type ExportType } from './dashboard/data.js';
 import { DASHBOARD_HTML } from './dashboard/page.js';
 import {
   keywordSearch,
@@ -17,14 +17,13 @@ import {
   indexStats,
   type SearchHit,
 } from './search/store.js';
-import { hybridSearch, agenticSearch } from './search/agent.js';
-import { startCrawlJob, activeJob, listJobs, jobLogTail, jobProgress, ensureJobTable } from './crawl-job.js';
+import { hybridSearch, agenticSearch, retrieveForSearch, answerStream, buildSearchExport } from './search/agent.js';
 import { runGithubEnrich, githubStats, githubList, githubGet, ensureGithubTable, type EnrichStats } from './github/enrich.js';
 import { runProtocolSummarize, protocolStats, protocolList, protocolGet, ensureProtocolTable, type ProtoStats } from './protocol/summary.js';
 import { runAggregatorSummarize, aggregatorSummaryStats, aggregatorGet, ensureAggregatorSummaryTable, type AggStats } from './aggregator/summary.js';
 
-const EXPORT_TYPES: ExportType[] = ['software', 'protocol', 'asset', 'aggregator'];
-const SEARCH_KINDS = new Set(['all', 'software', 'protocol', 'asset', 'aggregator', 'page', 'github']);
+const EXPORT_TYPES: ExportType[] = ['software', 'protocol', 'hardware', 'asset', 'aggregator'];
+const SEARCH_KINDS = new Set(['all', 'software', 'protocol', 'hardware', 'asset', 'aggregator']);
 
 type DB = InstanceType<typeof Database>;
 
@@ -256,6 +255,44 @@ async function handleSearch(db: DB, url: URL, res: ServerResponse): Promise<void
   }
 }
 
+/** 搜索页流式端点：先推 results（结果表 + 分组），再逐块推 delta（AI 作答），最后 done。SSE，不走 gzip。 */
+async function handleSearchStream(db: DB, url: URL, res: ServerResponse): Promise<void> {
+  const q = (url.searchParams.get('q') ?? '').trim();
+  const kind = url.searchParams.get('kind') ?? 'all';
+  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  });
+  const send = (event: string, data: unknown): void => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  try {
+    if (!q) {
+      send('error', { message: 'q 不能为空' });
+      res.end();
+      return;
+    }
+    if (!SEARCH_KINDS.has(kind)) {
+      send('error', { message: `kind 非法：${kind}` });
+      res.end();
+      return;
+    }
+    const { subQueries, hits, groups } = await retrieveForSearch(db, q, kind, limit);
+    send('results', { q, kind, subQueries, hits, groups });
+    // AI 依据同一批命中作答，逐块流式推送。
+    const ctx = hits.slice(0, 24);
+    await answerStream(q, ctx, (t) => send('delta', { t }));
+    send('done', { costNote: `${subQueries.length} 个子查询 · ${hits.length} 条命中` });
+  } catch (e) {
+    send('error', { message: (e as Error).message });
+  } finally {
+    res.end();
+  }
+}
+
 /** 处理单个请求。 */
 export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res: ServerResponse): void {
   const url = new URL(req.url ?? '/', 'http://localhost');
@@ -311,6 +348,38 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     void handleSearch(db, url, res);
     return;
   }
+  if (method === 'GET' && url.pathname === '/api/search/stream') {
+    void handleSearchStream(db, url, res);
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/search/export') {
+    const q = (url.searchParams.get('q') ?? '').trim();
+    const kind = url.searchParams.get('kind') ?? 'all';
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+    if (!q) {
+      sendJson(res, 400, { error: 'q 不能为空' });
+      return;
+    }
+    if (!SEARCH_KINDS.has(kind)) {
+      sendJson(res, 400, { error: `kind 非法：${kind}` });
+      return;
+    }
+    void (async () => {
+      try {
+        const { hits } = await retrieveForSearch(db, q, kind, limit);
+        const items = buildSearchExport(db, hits);
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        sendBody(res, 200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-disposition': `attachment; filename="search-${stamp}.json"`,
+          'cache-control': 'no-store',
+        }, JSON.stringify({ q, kind, count: items.length, items }, null, 2));
+      } catch (e) {
+        sendJson(res, 500, { error: (e as Error).message });
+      }
+    })();
+    return;
+  }
   if (method === 'GET' && url.pathname === '/api/search/stats') {
     try {
       sendJson(res, 200, { index: indexStats(db), reindex: reindexState });
@@ -322,43 +391,6 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
   if (method === 'POST' && url.pathname === '/api/search/reindex') {
     startReindex(db);
     sendJson(res, 202, { started: true, state: reindexState });
-    return;
-  }
-
-  // ---------- 爬取（功能2）----------
-  if (method === 'POST' && url.pathname === '/api/crawl') {
-    void (async () => {
-      try {
-        const body = JSON.parse((await readBody(req)) || '{}') as { question?: string; crawlPages?: number; budget?: number };
-        const question = (body.question ?? '').trim();
-        if (!question) return sendJson(res, 400, { error: 'question 不能为空' });
-        const jobId = await startCrawlJob(db, question, {
-          dbPath,
-          crawlPages: body.crawlPages,
-          budgetUsd: body.budget,
-        });
-        sendJson(res, 202, { jobId });
-      } catch (e) {
-        sendJson(res, 409, { error: (e as Error).message });
-      }
-    })();
-    return;
-  }
-  if (method === 'GET' && url.pathname === '/api/crawl/status') {
-    try {
-      const jobId = url.searchParams.get('job');
-      const active = activeJob(db);
-      // 爬取/富集阶段返回实时进度（抓取页数、抽取 backlog、富集进度）。
-      const progress = active && jobId === active.jobId ? jobProgress(db, active.jobId) : null;
-      sendJson(res, 200, {
-        active,
-        jobs: listJobs(db, 20),
-        log: jobId ? jobLogTail(db, jobId) : '',
-        progress,
-      });
-    } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
-    }
     return;
   }
 
@@ -399,7 +431,8 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
       const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
       const q = url.searchParams.get('q') ?? '';
-      const page = softwarePage(db, { offset, limit, q });
+      const domain = url.searchParams.get('domain') ?? '';
+      const page = softwarePage(db, { offset, limit, q, domain });
       const rows = page.rows.map((r) => ({ ...r, summary: githubGet(db, r.canonical) }));
       sendJson(res, 200, { rows, total: page.total, offset, limit });
     } catch (e) {
@@ -412,9 +445,31 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
       const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
       const q = url.searchParams.get('q') ?? '';
-      const page = protocolPage(db, { offset, limit, q });
+      const domain = url.searchParams.get('domain') ?? '';
+      const page = protocolPage(db, { offset, limit, q, domain });
       const rows = page.rows.map((r) => ({ ...r, summary: protocolGet(db, r.canonical) }));
       sendJson(res, 200, { rows, total: page.total, offset, limit });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/hardware/page') {
+    try {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+      const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+      const q = url.searchParams.get('q') ?? '';
+      const domain = url.searchParams.get('domain') ?? '';
+      const page = hardwarePage(db, { offset, limit, q, domain });
+      sendJson(res, 200, { rows: page.rows, total: page.total, offset, limit });
+    } catch (e) {
+      sendJson(res, 500, { error: (e as Error).message });
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/domains') {
+    try {
+      sendJson(res, 200, { domains: domainOptions(db) });
     } catch (e) {
       sendJson(res, 500, { error: (e as Error).message });
     }
@@ -520,7 +575,6 @@ export function runServer(args: ServerArgs): ReturnType<typeof createServer> {
   const db = new Database(args.db);
   applySchema(db);
   // 建好新功能所需的表（幂等）。
-  ensureJobTable(db);
   ensureGithubTable(db);
   ensureProtocolTable(db);
   ensureAggregatorSummaryTable(db);

@@ -188,6 +188,102 @@ export async function anthropicMessages(
   );
 }
 
+/**
+ * Anthropic /v1/messages 流式补全（DeepSeek 兼容）：SSE 逐块回调 onDelta，返回完整文本+用量。
+ * 不做 p-retry（流式一旦开始就无法幂等重试）；失败由调用方回退非流式。
+ */
+export async function anthropicMessagesStream(
+  providerName: string,
+  baseUrl: string,
+  apiKey: string,
+  system: string,
+  messages: ChatMsg[],
+  model: string,
+  maxTokens: number,
+  onDelta: (text: string) => void,
+): Promise<{ text: string; usage: ChatUsage }> {
+  initProxy();
+  const url = anthropicMessagesUrl(baseUrl);
+  const headers = anthropicHeaders(apiKey);
+  const payload = JSON.stringify({
+    model,
+    max_tokens: maxTokens,
+    stream: true,
+    system: sanitizeUnicode(system),
+    messages: messages.map((message) => ({
+      role: message.role,
+      content: sanitizeUnicode(message.content),
+    })),
+  });
+  const response = await undiciFetch(url, {
+    method: 'POST',
+    headers,
+    body: payload,
+    dispatcher: labelDispatcher,
+    signal: AbortSignal.timeout(300_000),
+  });
+  if (!response.ok || !response.body) {
+    const text = await response.text().catch(() => '');
+    throw new Error(`${providerName} HTTP ${response.status}: ${text.slice(0, 300)}`);
+  }
+  const decoder = new TextDecoder();
+  let buf = '';
+  let text = '';
+  const usage: ChatUsage = {};
+  const handleEvent = (data: string): void => {
+    if (!data || data === '[DONE]') return;
+    let ev: {
+      type?: string;
+      delta?: { type?: string; text?: string };
+      message?: { usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number } };
+      usage?: { output_tokens?: number };
+    };
+    try {
+      ev = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
+      text += ev.delta.text;
+      onDelta(ev.delta.text);
+    } else if (ev.type === 'message_start' && ev.message?.usage) {
+      usage.prompt_tokens = ev.message.usage.input_tokens;
+      usage.prompt_cache_hit_tokens = ev.message.usage.cache_read_input_tokens;
+    } else if (ev.type === 'message_delta' && ev.usage) {
+      usage.completion_tokens = ev.usage.output_tokens;
+    }
+  };
+  for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+    buf += decoder.decode(chunk, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line.startsWith('data:')) handleEvent(line.slice(5).trim());
+    }
+  }
+  return { text: text.trim(), usage };
+}
+
+export function completeDeepseekStream(
+  model: string,
+  system: string,
+  messages: ChatMsg[],
+  maxTokens: number,
+  onDelta: (text: string) => void,
+): Promise<{ text: string; usage: ChatUsage }> {
+  return anthropicMessagesStream(
+    'DeepSeek',
+    settings.DEEPSEEK_BASE_URL,
+    settings.DEEPSEEK_API_KEY,
+    system,
+    messages,
+    model,
+    maxTokens,
+    onDelta,
+  );
+}
+
 export function completeDeepseek(
   model: string,
   system: string,

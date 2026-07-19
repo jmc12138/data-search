@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DOMAINS, CATEGORIES } from '../domains.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -21,6 +22,37 @@ export function applySchema(db: InstanceType<typeof Database>): void {
   const schema = readFileSync(join(HERE, 'schema.sql'), 'utf8');
   db.exec(schema);
   backfillDerivedColumns(db);
+  seedDomainTaxonomy(db);
+}
+
+/** 幂等预置领域/分类词表（INSERT OR IGNORE：已存在不覆盖，便于人工微调后保留）。 */
+function seedDomainTaxonomy(db: InstanceType<typeof Database>): void {
+  if (tableColumns(db, 'domains').size === 0) return;
+  const now = new Date().toISOString();
+  const insDomain = db.prepare(
+    `INSERT OR IGNORE INTO domains (domain_id, name_zh, name_en, parent_id, description, keywords_json, created_at)
+     VALUES (@domain_id, @name_zh, @name_en, @parent_id, @description, @keywords_json, @created_at)`,
+  );
+  const insCat = db.prepare(
+    `INSERT OR IGNORE INTO categories (kind, domain_id, category_slug, name_zh)
+     VALUES (@kind, @domain_id, @category_slug, @name_zh)`,
+  );
+  db.transaction(() => {
+    for (const d of DOMAINS) {
+      insDomain.run({
+        domain_id: d.domain_id,
+        name_zh: d.name_zh,
+        name_en: d.name_en,
+        parent_id: d.parent_id,
+        description: d.description,
+        keywords_json: JSON.stringify(d.keywords),
+        created_at: now,
+      });
+    }
+    for (const c of CATEGORIES) {
+      insCat.run({ kind: c.kind, domain_id: c.domain_id, category_slug: c.category_slug, name_zh: c.name_zh });
+    }
+  })();
 }
 
 /** 已有库补新列（新库由 schema.sql 直接建全）。 */
@@ -57,6 +89,14 @@ function migrateAddColumns(db: InstanceType<typeof Database>): void {
   addIfMissing('page_extractions', 'software_json', 'software_json TEXT');
   addIfMissing('page_extractions', 'protocols_json', 'protocols_json TEXT');
   addIfMissing('page_extractions', 'aggregator_json', 'aggregator_json TEXT');
+  // 领域维度：已有库补列
+  addIfMissing('entities', 'first_batch_id', 'first_batch_id TEXT');
+  addIfMissing('page_extractions', 'primary_domain', 'primary_domain TEXT');
+  addIfMissing('page_extractions', 'domains_json', 'domains_json TEXT');
+  addIfMissing('asset_instances', 'domain_id', 'domain_id TEXT');
+  addIfMissing('asset_instances', 'batch_id', 'batch_id TEXT');
+  addIfMissing('aggregators', 'domain_id', 'domain_id TEXT');
+  addIfMissing('aggregators', 'batch_id', 'batch_id TEXT');
   // 旧 dispatch 索引被 (status, priority DESC, depth ASC) 取代
   db.exec('DROP INDEX IF EXISTS idx_frontier_dispatch');
 }

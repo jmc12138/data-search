@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { normalizeEntityName } from '../taxonomy.js';
 import { urlHash } from '../normalize.js';
 import { settings } from '../config.js';
+import { classifyDomains, primaryDomain, isKnownDomain } from '../domains.js';
 import type { EntityKind, PageExtraction } from './schema.js';
 
 type DB = InstanceType<typeof Database>;
@@ -136,9 +137,15 @@ export class EntityRegistry {
   private readonly aggregatorPut: ReturnType<DB['prepare']>;
   private readonly extractionPut: ReturnType<DB['prepare']>;
   private readonly extractionExists: ReturnType<DB['prepare']>;
+  private readonly entityDomainPut: ReturnType<DB['prepare']>;
   private readonly entityCountStmt: Database.Statement<[], unknown>;
+  private readonly batchId: string | null;
 
-  constructor(private readonly db: DB) {
+  constructor(
+    private readonly db: DB,
+    batchId: string | null = process.env.CRAWL_BATCH_ID?.trim() || null,
+  ) {
+    this.batchId = batchId;
     this.aliasGet = db.prepare('SELECT entity_id FROM entity_aliases WHERE alias_norm = ?');
     this.aliasPut = db.prepare('INSERT OR IGNORE INTO entity_aliases (alias_norm, entity_id) VALUES (@alias_norm, @entity_id)');
     this.entityGet = db.prepare('SELECT * FROM entities WHERE entity_id = ?');
@@ -149,10 +156,10 @@ export class EntityRegistry {
     this.entityInsert = db.prepare(
       `INSERT OR IGNORE INTO entities
         (entity_id, canonical, kind, layer, category, canonical_norm, norm_len, aliases, description, homepage,
-         vendor_or_org, repo_url, license, lang, favicon_hash, instance_count, mention_count, needs_review,
+         vendor_or_org, repo_url, license, lang, favicon_hash, first_batch_id, instance_count, mention_count, needs_review,
          first_seen_page, updated_at)
        VALUES (@entity_id, @canonical, @kind, @layer, @category, @canonical_norm, @norm_len, @aliases, @description, @homepage,
-         @vendor_or_org, @repo_url, @license, @lang, @favicon_hash, @instance_count, @mention_count, @needs_review,
+         @vendor_or_org, @repo_url, @license, @lang, @favicon_hash, @first_batch_id, @instance_count, @mention_count, @needs_review,
          @first_seen_page, @updated_at)`,
     );
     this.entityBumpMention = db.prepare(
@@ -183,24 +190,30 @@ export class EntityRegistry {
     this.instancePut = db.prepare(
       `INSERT OR REPLACE INTO asset_instances
         (instance_id, entity_id, software, url, host, port, ip, version, operator, location, lat, lon,
-         freq_bands, access, online_status, fp_title, fp_favicon, fp_server, fp_path, source, first_seen, updated_at)
+         freq_bands, access, online_status, fp_title, fp_favicon, fp_server, fp_path, source, domain_id, batch_id, first_seen, updated_at)
        VALUES (@instance_id, @entity_id, @software, @url, @host, @port, @ip, @version, @operator, @location, @lat, @lon,
-         @freq_bands, @access, @online_status, @fp_title, @fp_favicon, @fp_server, @fp_path, @source,
+         @freq_bands, @access, @online_status, @fp_title, @fp_favicon, @fp_server, @fp_path, @source, @domain_id, @batch_id,
          COALESCE((SELECT first_seen FROM asset_instances WHERE instance_id = @instance_id), @now), @now)`,
     );
     this.instanceExists = db.prepare('SELECT 1 FROM asset_instances WHERE instance_id = ?');
     this.aggregatorPut = db.prepare(
       `INSERT OR REPLACE INTO aggregators
-        (url_hash, url, domain, agg_type, lists_software, listed_endpoints, listed_count, evidence, first_seen, updated_at)
-       VALUES (@url_hash, @url, @domain, @agg_type, @lists_software, @listed_endpoints, @listed_count, @evidence,
+        (url_hash, url, domain, agg_type, lists_software, listed_endpoints, listed_count, evidence, domain_id, batch_id, first_seen, updated_at)
+       VALUES (@url_hash, @url, @domain, @agg_type, @lists_software, @listed_endpoints, @listed_count, @evidence, @domain_id, @batch_id,
          COALESCE((SELECT first_seen FROM aggregators WHERE url_hash = @url_hash), @now), @now)`,
     );
     this.extractionPut = db.prepare(
       `INSERT OR REPLACE INTO page_extractions
         (url_hash, page_class, relevance, summary, primary_topic, language, software_json, protocols_json,
-         assets_json, aggregator_json, related_urls_json, keywords_json, extraction_confidence, model, extracted_at)
+         assets_json, aggregator_json, related_urls_json, keywords_json, extraction_confidence, model, extracted_at,
+         primary_domain, domains_json)
        VALUES (@url_hash, @page_class, @relevance, @summary, @primary_topic, @language, @software_json, @protocols_json,
-         @assets_json, @aggregator_json, @related_urls_json, @keywords_json, @extraction_confidence, @model, @extracted_at)`,
+         @assets_json, @aggregator_json, @related_urls_json, @keywords_json, @extraction_confidence, @model, @extracted_at,
+         @primary_domain, @domains_json)`,
+    );
+    this.entityDomainPut = db.prepare(
+      `INSERT OR IGNORE INTO entity_domains (entity_id, domain_id, confidence, source, first_seen)
+       VALUES (@entity_id, @domain_id, @confidence, @source, @first_seen)`,
     );
     this.extractionExists = db.prepare('SELECT 1 FROM page_extractions WHERE url_hash = ?');
     this.entityCountStmt = db.prepare('SELECT COUNT(*) AS c FROM entities');
@@ -246,6 +259,7 @@ export class EntityRegistry {
           license: null,
           lang: null,
           favicon_hash: s.favicon_hash ?? null,
+          first_batch_id: null,
           instance_count: 0,
           mention_count: 0,
           needs_review: 0,
@@ -315,6 +329,7 @@ export class EntityRegistry {
       license: null,
       lang: null,
       favicon_hash: null,
+      first_batch_id: this.batchId,
       instance_count: 0,
       mention_count: 0,
       needs_review: (input.confidence ?? 1) < 0.5 ? 1 : 0,
@@ -324,6 +339,20 @@ export class EntityRegistry {
     this.aliasPut.run({ alias_norm: aliasNorm, entity_id: cid });
     this.aliasPut.run({ alias_norm: canonNorm, entity_id: cid });
     return { entityId: cid, created: true };
+  }
+
+  /** 给实体打领域标签（多对多，INSERT OR IGNORE：首次命中的 source/confidence 留存）。 */
+  private tagDomains(
+    entityId: string,
+    domainIds: Iterable<string>,
+    source: string,
+    confidence: number,
+    now: string,
+  ): void {
+    for (const domain_id of new Set(domainIds)) {
+      if (!isKnownDomain(domain_id)) continue;
+      this.entityDomainPut.run({ entity_id: entityId, domain_id, confidence, source, first_seen: now });
+    }
   }
 
   private fillMeta(entityId: string, meta: EntityMeta): void {
@@ -352,6 +381,22 @@ export class EntityRegistry {
   ): { entities: number; instances: number; created: Array<{ entityId: string; canonical: string; kind: EntityKind }> } {
     const now = new Date().toISOString();
     const created: Array<{ entityId: string; canonical: string; kind: EntityKind }> = [];
+
+    // 领域判定：LLM 信号（primary_domain/domains）⊕ 规则分类器（基于本页文本）。
+    const llmDomains = [ext.primary_domain, ...(ext.domains ?? [])].filter((d): d is string => isKnownDomain(d));
+    const pageText = [
+      ext.summary,
+      ext.primary_topic,
+      (ext.keywords ?? []).join(' '),
+      ext.software.map((s) => `${s.canonical ?? ''} ${s.name} ${s.category}`).join(' '),
+      ext.protocols.map((p) => `${p.canonical ?? ''} ${p.name}`).join(' '),
+      ext.hardware.map((h) => `${h.canonical ?? ''} ${h.name} ${h.category}`).join(' '),
+      domain ?? '',
+    ].join(' ');
+    const pageDomains = new Set<string>([...llmDomains, ...classifyDomains(pageText).map((d) => d.domain_id)]);
+    const pagePrimary =
+      (isKnownDomain(ext.primary_domain) ? ext.primary_domain : null) ?? primaryDomain(pageText);
+
     return this.db.transaction(() => {
       this.extractionPut.run({
         url_hash: pageHash,
@@ -369,10 +414,18 @@ export class EntityRegistry {
         extraction_confidence: ext.extraction_confidence,
         model,
         extracted_at: now,
+        primary_domain: pagePrimary,
+        domains_json: JSON.stringify([...pageDomains]),
       });
 
       let entities = 0;
       let instances = 0;
+
+      // 给实体打域：实体自身文本命中的域（高信）⊕ 本页主域（中信）。
+      const tagEntity = (entityId: string, selfText: string): void => {
+        this.tagDomains(entityId, classifyDomains(selfText).map((d) => d.domain_id), 'rule', 0.9, now);
+        if (pagePrimary) this.tagDomains(entityId, [pagePrimary], 'rule', 0.5, now);
+      };
 
       // relevance 闸门：不相关页只留抽取记录，不污染注册表。
       if (ext.relevance < MIN_RELEVANCE) return { entities, instances, created };
@@ -391,10 +444,36 @@ export class EntityRegistry {
           license: s.license,
           lang: s.lang,
         });
+        tagEntity(res.entityId, `${canonical} ${s.category} ${s.evidence ?? ''} ${(s.runs_on_hardware ?? []).join(' ')}`);
         const info = this.pageEntityPut.run({
           url_hash: pageHash,
           entity_id: res.entityId,
           kind: 'software',
+          role_in_page: 'subject',
+          confidence: 1,
+        });
+        if (info.changes > 0) {
+          this.entityBumpMention.run({ now, entity_id: res.entityId });
+          entities++;
+        }
+      }
+
+      // ①b 硬件/设备实体（一等实体：水听器/声学modem/声呐/接收机…）。
+      for (const h of ext.hardware) {
+        const canonical = h.canonical?.trim() || h.name.trim();
+        if (!canonical || isBlocked(canonical) || isBlocked(h.name)) continue;
+        const res = this.resolve({ surface: h.name, canonical, kind: 'hardware', confidence: 1 }, pageHash);
+        if (res.created) created.push({ entityId: res.entityId, canonical, kind: 'hardware' });
+        this.fillMeta(res.entityId, {
+          category: h.category,
+          homepage: h.homepage,
+          vendor_or_org: h.vendor_or_org,
+        });
+        tagEntity(res.entityId, `${canonical} ${h.category} ${h.evidence ?? ''}`);
+        const info = this.pageEntityPut.run({
+          url_hash: pageHash,
+          entity_id: res.entityId,
+          kind: 'hardware',
           role_in_page: 'subject',
           confidence: 1,
         });
@@ -411,6 +490,7 @@ export class EntityRegistry {
         const res = this.resolve({ surface: p.name, canonical, kind: 'protocol', confidence: 1 }, pageHash);
         if (res.created) created.push({ entityId: res.entityId, canonical, kind: 'protocol' });
         this.fillMeta(res.entityId, { category: p.category });
+        tagEntity(res.entityId, `${canonical} ${p.category} ${p.evidence ?? ''}`);
         const info = this.pageEntityPut.run({
           url_hash: pageHash,
           entity_id: res.entityId,
@@ -432,6 +512,7 @@ export class EntityRegistry {
         if (!swName || isBlocked(swName)) continue;
         const swRes = this.resolve({ surface: swName, canonical: swName, kind: 'software', confidence: 1 }, pageHash);
         if (swRes.created) created.push({ entityId: swRes.entityId, canonical: swName, kind: 'software' });
+        tagEntity(swRes.entityId, `${swName} ${a.location ?? ''} ${(a.freq_bands ?? []).join(' ')} ${a.evidence ?? ''}`);
         const instanceId = urlHash(ep.url);
         const existed = this.instanceExists.get(instanceId);
         this.instancePut.run({
@@ -455,6 +536,8 @@ export class EntityRegistry {
           fp_server: a.fingerprint.server,
           fp_path: a.fingerprint.path_sig,
           source: 'extract',
+          domain_id: pagePrimary,
+          batch_id: this.batchId,
           now,
         });
         if (!existed) {
@@ -474,6 +557,8 @@ export class EntityRegistry {
           listed_endpoints: JSON.stringify(ext.aggregator.listed_endpoints),
           listed_count: ext.aggregator.listed_count,
           evidence: ext.aggregator.evidence,
+          domain_id: pagePrimary,
+          batch_id: this.batchId,
           now,
         });
       }

@@ -88,6 +88,7 @@ export {
   anthropicHeaders,
   anthropicMessagesUrl,
   completeDeepseek,
+  completeDeepseekStream,
   completeDeepseekWebSearch,
   initProxy,
   sanitizeUnicode,

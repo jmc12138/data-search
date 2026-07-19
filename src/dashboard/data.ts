@@ -49,6 +49,29 @@ export interface ProtocolRow {
   mentionCount: number;
 }
 
+export interface HardwareSummary {
+  total: number;
+  byCategory: Array<{ category: string; count: number }>;
+}
+export interface HardwareRow {
+  canonical: string;
+  category: string | null;
+  vendor: string | null;
+  homepage: string | null;
+  mentionCount: number;
+}
+
+/** 领域分布（可扩展维度）：每个领域下 software/protocol/hardware 实体数。 */
+export interface DomainFacetRow {
+  domainId: string;
+  nameZh: string;
+  parentId: string | null;
+  software: number;
+  protocol: number;
+  hardware: number;
+  total: number;
+}
+
 export interface AssetSummary {
   total: number;
   online: number;
@@ -94,10 +117,13 @@ export interface DashboardSnapshot {
   extraction: ExtractionSummary;
   software: SoftwareSummary;
   protocols: ProtocolSummary;
+  hardware: HardwareSummary;
   assets: AssetSummary;
   aggregators: AggregatorSummary;
+  domainFacet: DomainFacetRow[];
   softwareList: SoftwareRow[];
   protocolList: ProtocolRow[];
+  hardwareList: HardwareRow[];
   assetList: AssetRow[];
   aggregatorList: AggregatorRow[];
   runs: CrawlRunRecord[];
@@ -216,11 +242,21 @@ function softwareList(db: DB, limit: number): SoftwareRow[] {
   return (lim ? stmt.all(limit) : stmt.all()) as SoftwareRow[];
 }
 
-/** 软件列表分页（看板表格每次只加载一页），支持名称/vendor 过滤。 */
-export function softwarePage(db: DB, opts: { offset: number; limit: number; q?: string }): { rows: SoftwareRow[]; total: number } {
+/** 实体属于某领域的过滤子句（EXISTS entity_domains），要求外层 entities 别名为 e。 */
+function domainFilterClause(domain: string | undefined): { clause: string; param: string | null } {
+  const d = (domain ?? '').trim();
+  if (!d || d === 'all') return { clause: '', param: null };
+  return { clause: ` AND EXISTS(SELECT 1 FROM entity_domains ed WHERE ed.entity_id=e.entity_id AND ed.domain_id=?)`, param: d };
+}
+
+/** 软件列表分页（看板表格每次只加载一页），支持名称/vendor + 领域过滤。 */
+export function softwarePage(db: DB, opts: { offset: number; limit: number; q?: string; domain?: string }): { rows: SoftwareRow[]; total: number } {
   const q = (opts.q ?? '').trim();
-  const where = q ? `e.kind='software' AND (e.canonical LIKE ? OR e.vendor_or_org LIKE ?)` : `e.kind='software'`;
+  const dom = domainFilterClause(opts.domain);
+  let where = q ? `e.kind='software' AND (e.canonical LIKE ? OR e.vendor_or_org LIKE ?)` : `e.kind='software'`;
+  where += dom.clause;
   const params: Array<string | number> = q ? [`%${q}%`, `%${q}%`] : [];
+  if (dom.param) params.push(dom.param);
   const total = (
     db.prepare(`SELECT COUNT(*) c FROM entities e WHERE ${where}`).get(...params) as { c: number }
   ).c;
@@ -253,20 +289,90 @@ function protocolList(db: DB, limit: number): ProtocolRow[] {
   return (lim ? stmt.all(limit) : stmt.all()) as ProtocolRow[];
 }
 
-/** 协议列表分页。 */
-export function protocolPage(db: DB, opts: { offset: number; limit: number; q?: string }): { rows: ProtocolRow[]; total: number } {
+/** 协议列表分页（支持名称 + 领域过滤）。 */
+export function protocolPage(db: DB, opts: { offset: number; limit: number; q?: string; domain?: string }): { rows: ProtocolRow[]; total: number } {
   const q = (opts.q ?? '').trim();
-  const where = q ? `kind='protocol' AND canonical LIKE ?` : `kind='protocol'`;
+  const dom = domainFilterClause(opts.domain);
+  let where = q ? `e.kind='protocol' AND e.canonical LIKE ?` : `e.kind='protocol'`;
+  where += dom.clause;
   const params: Array<string | number> = q ? [`%${q}%`] : [];
-  const total = (db.prepare(`SELECT COUNT(*) c FROM entities WHERE ${where}`).get(...params) as { c: number }).c;
+  if (dom.param) params.push(dom.param);
+  const total = (db.prepare(`SELECT COUNT(*) c FROM entities e WHERE ${where}`).get(...params) as { c: number }).c;
   const rows = db
     .prepare(
-      `SELECT canonical, category, mention_count AS mentionCount
-       FROM entities WHERE ${where}
-       ORDER BY mention_count DESC LIMIT ? OFFSET ?`,
+      `SELECT e.canonical, e.category, e.mention_count AS mentionCount
+       FROM entities e WHERE ${where}
+       ORDER BY e.mention_count DESC LIMIT ? OFFSET ?`,
     )
     .all(...params, opts.limit, opts.offset) as ProtocolRow[];
   return { rows, total };
+}
+
+function hardwareSummary(db: DB): HardwareSummary {
+  const total = (db.prepare("SELECT COUNT(*) c FROM entities WHERE kind='hardware'").get() as { c: number }).c;
+  const byCategory = db
+    .prepare(
+      "SELECT COALESCE(category,'其他') category, COUNT(*) count FROM entities WHERE kind='hardware' GROUP BY COALESCE(category,'其他') ORDER BY count DESC",
+    )
+    .all() as Array<{ category: string; count: number }>;
+  return { total, byCategory };
+}
+
+function hardwareList(db: DB, limit: number): HardwareRow[] {
+  const lim = limit > 0 ? ' LIMIT ?' : '';
+  const stmt = db.prepare(
+    `SELECT canonical, category, vendor_or_org AS vendor, homepage, mention_count AS mentionCount
+     FROM entities WHERE kind='hardware'
+     ORDER BY mention_count DESC${lim}`,
+  );
+  return (lim ? stmt.all(limit) : stmt.all()) as HardwareRow[];
+}
+
+/** 硬件列表分页（支持名称 + 领域过滤）。 */
+export function hardwarePage(db: DB, opts: { offset: number; limit: number; q?: string; domain?: string }): { rows: HardwareRow[]; total: number } {
+  const q = (opts.q ?? '').trim();
+  const dom = domainFilterClause(opts.domain);
+  let where = q ? `e.kind='hardware' AND (e.canonical LIKE ? OR e.vendor_or_org LIKE ?)` : `e.kind='hardware'`;
+  where += dom.clause;
+  const params: Array<string | number> = q ? [`%${q}%`, `%${q}%`] : [];
+  if (dom.param) params.push(dom.param);
+  const total = (db.prepare(`SELECT COUNT(*) c FROM entities e WHERE ${where}`).get(...params) as { c: number }).c;
+  const rows = db
+    .prepare(
+      `SELECT e.canonical, e.category, e.vendor_or_org AS vendor, e.homepage, e.mention_count AS mentionCount
+       FROM entities e WHERE ${where}
+       ORDER BY e.mention_count DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...params, opts.limit, opts.offset) as HardwareRow[];
+  return { rows, total };
+}
+
+/** 领域分布 facet：每领域下各 kind 实体数（表不存在时返回空）。 */
+function domainFacet(db: DB): DomainFacetRow[] {
+  if (!tableExists(db, 'domains') || !tableExists(db, 'entity_domains')) return [];
+  return db
+    .prepare(
+      `SELECT d.domain_id AS domainId, d.name_zh AS nameZh, d.parent_id AS parentId,
+              SUM(CASE WHEN e.kind='software' THEN 1 ELSE 0 END) AS software,
+              SUM(CASE WHEN e.kind='protocol' THEN 1 ELSE 0 END) AS protocol,
+              SUM(CASE WHEN e.kind='hardware' THEN 1 ELSE 0 END) AS hardware,
+              COUNT(e.entity_id) AS total
+       FROM domains d
+       LEFT JOIN entity_domains ed ON ed.domain_id = d.domain_id
+       LEFT JOIN entities e ON e.entity_id = ed.entity_id
+       GROUP BY d.domain_id, d.name_zh, d.parent_id
+       ORDER BY total DESC`,
+    )
+    .all() as DomainFacetRow[];
+}
+
+/** 领域下拉选项（前端筛选用）。 */
+export function domainOptions(db: DB): Array<{ domainId: string; nameZh: string }> {
+  if (!tableExists(db, 'domains')) return [];
+  return db.prepare('SELECT domain_id AS domainId, name_zh AS nameZh FROM domains ORDER BY parent_id IS NOT NULL, domain_id').all() as Array<{
+    domainId: string;
+    nameZh: string;
+  }>;
 }
 
 // 去重键：去掉 query 串与结尾斜杠（同一端点 http://h:p/ 与 http://h:p/?x 视为一条）。
@@ -373,17 +479,20 @@ export function buildSnapshot(db: DB, opts: { recent?: number; runs?: number; mi
     extraction: extractionSummary(db, minRelevance),
     software: softwareSummary(db),
     protocols: protocolSummary(db),
+    hardware: hardwareSummary(db),
     assets: assetSummary(db),
     aggregators: aggregatorSummary(db),
+    domainFacet: domainFacet(db),
     softwareList: softwareList(db, recent),
     protocolList: protocolList(db, recent),
+    hardwareList: hardwareList(db, recent),
     assetList: assetList(db, recent),
     aggregatorList: aggregatorList(db, recent),
     runs: new MetricsStore(db).listRuns(runs),
   };
 }
 
-export type ExportType = 'software' | 'protocol' | 'asset' | 'aggregator';
+export type ExportType = 'software' | 'protocol' | 'hardware' | 'asset' | 'aggregator';
 
 function toCsv(headers: string[], rows: Array<Array<string | number | null>>): string {
   const cell = (v: string | number | null): string => {
@@ -407,6 +516,13 @@ export function exportCsv(db: DB, type: ExportType): string {
   if (type === 'protocol') {
     const rows = protocolList(db, 0);
     return toCsv(['canonical', 'category', 'mention_count'], rows.map((x) => [x.canonical, x.category, x.mentionCount]));
+  }
+  if (type === 'hardware') {
+    const rows = hardwareList(db, 0);
+    return toCsv(
+      ['canonical', 'category', 'vendor_or_org', 'homepage', 'mention_count'],
+      rows.map((x) => [x.canonical, x.category, x.vendor, x.homepage, x.mentionCount]),
+    );
   }
   if (type === 'asset') {
     const rows = assetList(db, 0);

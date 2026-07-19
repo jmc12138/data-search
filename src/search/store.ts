@@ -4,21 +4,40 @@ import { makeBgeEmbedder, type Embedder } from '../frontier/semantic.js';
 
 type DB = InstanceType<typeof Database>;
 
-/** 统一检索文档：四类导航 + 页面摘要 + GitHub 摘要都归一到这个结构建索引。 */
+/** 统一检索文档：只索引提炼后的结构化数据（软件/协议/硬件/资产/聚合站），摘要并入对应实体的语料。 */
 export interface SearchDoc {
-  kind: 'software' | 'protocol' | 'asset' | 'aggregator' | 'page' | 'github';
+  kind: 'software' | 'protocol' | 'hardware' | 'asset' | 'aggregator';
   ref: string; // 归属实体/实例/页面主键，供前端回链
   title: string;
   body: string;
   url: string | null;
 }
 
+/** entity_id → 领域文本（name_zh name_en slug），并入检索语料，供「水声/卫星…」等按域召回（内部参考）。 */
+function loadDomainText(db: DB): { forEntity: (id: string) => string; forDomainId: (id: string | null) => string } {
+  const domName = new Map<string, string>();
+  const empty = { forEntity: () => '', forDomainId: () => '' };
+  try {
+    for (const r of db.prepare('SELECT domain_id, name_zh, name_en FROM domains').all() as Array<Record<string, unknown>>) {
+      domName.set(nz(r.domain_id), [nz(r.name_zh), nz(r.name_en), nz(r.domain_id)].filter(Boolean).join(' '));
+    }
+    const entDomains = new Map<string, string[]>();
+    for (const r of db.prepare('SELECT entity_id, domain_id FROM entity_domains').all() as Array<Record<string, unknown>>) {
+      const id = nz(r.entity_id);
+      (entDomains.get(id) ?? entDomains.set(id, []).get(id)!).push(nz(r.domain_id));
+    }
+    return {
+      forEntity: (id) => (entDomains.get(id) ?? []).map((d) => domName.get(d) ?? d).join(' '),
+      forDomainId: (id) => (id ? domName.get(id) ?? id : ''),
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export interface SearchHit extends SearchDoc {
   score: number; // 关键词=bm25 归一；向量=余弦(0~1)
 }
-
-/** 建索引时纳入 page_extractions 的最低相关度（与抽取闸门一致）。 */
-const PAGE_MIN_RELEVANCE = 0.5;
 
 /** 单条文档 body 编码上限（BGE 输入截断，过长无益且拖慢前向）。 */
 const EMBED_BODY_MAX = 1200;
@@ -39,6 +58,7 @@ function jsonList(s: unknown): string {
 /** 从库里读出全部可检索文档（每次 reindex 全量重建，语料 ~万级，成本可接受）。 */
 export function collectDocs(db: DB): SearchDoc[] {
   const docs: SearchDoc[] = [];
+  const dom = loadDomainText(db);
 
   const sw = db
     .prepare(
@@ -59,6 +79,7 @@ export function collectDocs(db: DB): SearchDoc[] {
         nz(r.description),
         nz(r.repo_url),
         nz(r.homepage),
+        dom.forEntity(nz(r.entity_id)),
       ]
         .filter(Boolean)
         .join(' '),
@@ -74,14 +95,42 @@ export function collectDocs(db: DB): SearchDoc[] {
       kind: 'protocol',
       ref: nz(r.entity_id),
       title: nz(r.canonical),
-      body: [nz(r.canonical), nz(r.category), jsonList(r.aliases), nz(r.description)].filter(Boolean).join(' '),
+      body: [nz(r.canonical), nz(r.category), jsonList(r.aliases), nz(r.description), dom.forEntity(nz(r.entity_id))]
+        .filter(Boolean)
+        .join(' '),
       url: null,
+    });
+  }
+
+  const hw = db
+    .prepare(
+      `SELECT entity_id, canonical, category, aliases, description, vendor_or_org, homepage
+       FROM entities WHERE kind='hardware'`,
+    )
+    .all() as Array<Record<string, unknown>>;
+  for (const r of hw) {
+    docs.push({
+      kind: 'hardware',
+      ref: nz(r.entity_id),
+      title: nz(r.canonical),
+      body: [
+        nz(r.canonical),
+        jsonList(r.aliases),
+        nz(r.category),
+        nz(r.vendor_or_org),
+        nz(r.description),
+        nz(r.homepage),
+        dom.forEntity(nz(r.entity_id)),
+      ]
+        .filter(Boolean)
+        .join(' '),
+      url: nz(r.homepage) || null,
     });
   }
 
   const as = db
     .prepare(
-      `SELECT instance_id, software, url, host, port, ip, version, operator, location
+      `SELECT instance_id, software, url, host, port, ip, version, operator, location, domain_id
        FROM asset_instances`,
     )
     .all() as Array<Record<string, unknown>>;
@@ -100,6 +149,7 @@ export function collectDocs(db: DB): SearchDoc[] {
         nz(r.version),
         nz(r.operator),
         nz(r.location),
+        dom.forDomainId((r.domain_id as string) || null),
       ]
         .filter(Boolean)
         .join(' '),
@@ -108,36 +158,21 @@ export function collectDocs(db: DB): SearchDoc[] {
   }
 
   const ag = db
-    .prepare(`SELECT url_hash, url, domain, agg_type, lists_software FROM aggregators`)
+    .prepare(`SELECT url_hash, url, domain, agg_type, lists_software, domain_id FROM aggregators`)
     .all() as Array<Record<string, unknown>>;
   for (const r of ag) {
     docs.push({
       kind: 'aggregator',
       ref: nz(r.url_hash),
       title: nz(r.domain) || nz(r.url),
-      body: [nz(r.domain), nz(r.agg_type), jsonList(r.lists_software), nz(r.url)].filter(Boolean).join(' '),
+      body: [nz(r.domain), nz(r.agg_type), jsonList(r.lists_software), nz(r.url), dom.forDomainId((r.domain_id as string) || null)]
+        .filter(Boolean)
+        .join(' '),
       url: nz(r.url) || null,
     });
   }
 
-  const pg = db
-    .prepare(
-      `SELECT e.url_hash, e.summary, e.primary_topic, e.keywords_json, p.url
-       FROM page_extractions e LEFT JOIN pages p ON p.url_hash = e.url_hash
-       WHERE e.relevance >= ? AND e.summary IS NOT NULL AND trim(e.summary) <> ''`,
-    )
-    .all(PAGE_MIN_RELEVANCE) as Array<Record<string, unknown>>;
-  for (const r of pg) {
-    docs.push({
-      kind: 'page',
-      ref: nz(r.url_hash),
-      title: nz(r.primary_topic) || nz(r.summary).slice(0, 60),
-      body: [nz(r.summary), nz(r.primary_topic), jsonList(r.keywords_json)].filter(Boolean).join(' '),
-      url: nz(r.url) || null,
-    });
-  }
-
-  // GitHub 摘要（功能3 产出）；表不存在时静默跳过。
+  // 软件摘要（github_repos）：并入对应 software 实体的检索语料；表不存在时静默跳过。
   try {
     const gh = db
       .prepare(
@@ -156,8 +191,8 @@ export function collectDocs(db: DB): SearchDoc[] {
     };
     for (const r of gh) {
       docs.push({
-        kind: 'github',
-        ref: nz(r.entity_id),
+        kind: 'software',
+        ref: 'ghsum:' + nz(r.entity_id),
         title: nz(r.canonical),
         body: [
           nz(r.canonical),
@@ -176,6 +211,29 @@ export function collectDocs(db: DB): SearchDoc[] {
     }
   } catch {
     /* github_repos 尚未建 */
+  }
+
+  // 聚合站 flash 摘要：并入对应 aggregator 实体的检索语料；表不存在时静默跳过。
+  try {
+    const ags = db
+      .prepare(
+        `SELECT url_hash, url, domain, purpose, agg_type, lists_software_json, summary_text
+         FROM aggregator_summaries WHERE summary_text IS NOT NULL OR purpose IS NOT NULL`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    for (const r of ags) {
+      docs.push({
+        kind: 'aggregator',
+        ref: 'aggsum:' + nz(r.url_hash),
+        title: nz(r.domain) || nz(r.url),
+        body: [nz(r.domain), nz(r.purpose), nz(r.agg_type), jsonList(r.lists_software_json), nz(r.summary_text)]
+          .filter(Boolean)
+          .join(' '),
+        url: nz(r.url) || null,
+      });
+    }
+  } catch {
+    /* aggregator_summaries 尚未建 */
   }
 
   // 协议 flash 摘要（合并进对应 protocol 文档的检索语料）。

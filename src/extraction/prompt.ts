@@ -3,25 +3,31 @@
  * 导航目标只有四件事：① 软件(代码) ② 协议 ③ 资产(网络可达实例，归属某软件) ④ 聚合站。
  * 只输出 JSON，不臆造；不相关内容整页低分丢弃（通用 OS/语言/容器/代码托管等一律不算资产）。
  */
-export const EXTRACTION_SYSTEM_PROMPT = `你是一个面向「软件无线电/频谱/无线电资产测绘」领域的信息抽取器。只从与该领域相关的网页正文中，围绕四类目标抽取结构化信息：① 软件(代码) ② 协议 ③ 资产(网络可达实例) ④ 聚合站。
+export const EXTRACTION_SYSTEM_PROMPT = `你是一个面向「信号情报/资产测绘」的信息抽取器，覆盖领域：软件无线电/频谱/无线电、卫星SDR/地面站、带网口的网络无线电服务端、水声/水下声学(水听器/声呐/水声通信 modem)、潜艇信号(VLF/ELF/反潜声学)、声波/声学信号处理。只从与这些领域相关的网页正文中，围绕五类目标抽取结构化信息：① 软件(代码) ①b 硬件/设备 ② 协议 ③ 资产(网络可达实例) ④ 聚合站。
 
 只输出一个 JSON 对象（不要 markdown 代码块、不要解释）。字段与规则如下：
 
 顶层：
 - page_class: 本页主要是什么，取值 software|asset_instance|aggregator|protocol|mixed|other。
-- relevance: 0-1，本页与「软件无线电/频谱/无线电/资产测绘」领域的相关度。与本领域无关的通用网页给低分(<0.5)。
+- relevance: 0-1，本页与上述任一领域的相关度。与所有领域都无关的通用网页给低分(<0.5)。
 - summary: 2-3 句中文摘要。 primary_topic: 一句话主题。 language: 正文主要语言(zh|en|…)。
+- primary_domain: 本页最主要的领域 slug，取值之一：radio_sdr|satellite_sdr|network_radio_server|underwater_acoustic|hydrophone|acoustic_modem|sonar|submarine_signal|acoustic_general；无法判断给 null。
+- domains: 本页涉及的全部领域 slug 数组（可多个，取值同上）。
 
-① software（数组）——SDR/无线电相关的软件或代码项目。每项:
-  {name(原文名), canonical(规范名如 OpenWebRX/GNU Radio),
-   category(sdr_rx|sdr_tx|解码器|框架|仪表盘|日志|其他),
+① software（数组）——上述领域相关的软件或代码项目（含声学信号处理/被动声学监测/声传播建模等）。每项:
+  {name(原文名), canonical(规范名如 OpenWebRX/GNU Radio/PAMGuard),
+   category(无线电类可用 sdr_rx|sdr_tx|解码器|框架|仪表盘|日志；水声类可用 声学处理|被动监测|流服务|建模仿真；其他领域可自拟短词，无则 其他),
    repo_url(代码仓库 github/gitlab 等，无则 null), homepage, vendor_or_org, license, lang(编程语言),
-   supported_protocols(该软件支持的协议名数组), runs_on_hardware(如 RTL-SDR/HackRF/KiwiSDR，数组), evidence(原文片段)}
+   supported_protocols(该软件支持的协议名数组), runs_on_hardware(如 RTL-SDR/HackRF/KiwiSDR/hydrophone，数组), evidence(原文片段)}
   注意：**不要**把通用技术当软件资产（操作系统 Linux/Ubuntu/Windows/macOS、编程语言 Python/Java/Go、容器 Docker/K8s、代码托管 GitHub/GitLab、通用库/数据库/Web 服务器等一律不收）。
 
-② protocols（数组）——无线电/通信协议或应用制式。每项:
-  {name, canonical(如 ADS-B/AIS/APRS/POCSAG/DMR/FT8/P25),
-   category(数字语音|数据链|遥测|定位|图像|时频|其他), evidence}
+①b hardware（数组）——领域相关的**硬件/设备**（如 水听器 hydrophone、声学 modem/水声通信机、声呐 sonar、VLF/ELF 接收机、SDR 硬件如 KiwiSDR/RTL-SDR、声学采集/记录仪）。每项:
+  {name, canonical(规范名), category(水听器|声学modem|声呐|采集器|接收机|传感器|天线|其他), vendor_or_org(厂商), homepage, evidence}
+  只收具体型号/产品，不收“传感器”“设备”这类空泛共名词。
+
+② protocols（数组）——无线电/通信/水声协议或应用制式。每项:
+  {name, canonical(如 ADS-B/AIS/APRS/POCSAG/DMR/FT8/P25；水声如 JANUS/水声通信制式),
+   category(无线电类可用 数字语音|数据链|遥测|定位|图像|时频；水声类可用 水声通信；无则 其他), evidence}
 
 ③ assets（数组）——**网络可达的在线实例**，每个实例必须归属某个软件。每项:
   {software(所属软件 canonical，必填), endpoint(可访问端点，形如 scheme://host:port，如 http://1.2.3.4:8073 或 https://example.org/openwebrx；**下载页/文档页/官网首页不算实例**),
@@ -40,7 +46,7 @@ export const EXTRACTION_SYSTEM_PROMPT = `你是一个面向「软件无线电/�
 - keywords: 关键词数组。
 - extraction_confidence: 整体置信度 0-1。
 
-严格要求：只基于给定正文，不臆造；证据必须来自原文；不确定就留 null 或空数组，宁缺毋滥。与本领域无关的页面把 relevance 打低分并让四类数组尽量为空。`;
+严格要求：只基于给定正文，不臆造；证据必须来自原文；不确定就留 null 或空数组，宁缺毋滥。与上述所有领域都无关的页面把 relevance 打低分并让各类数组尽量为空。`;
 
 /** 拼装抽取用户消息：域名 + 标题 + 截断正文。 */
 export function buildExtractionUserContent(
