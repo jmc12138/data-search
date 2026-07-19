@@ -390,7 +390,7 @@ export class EntityRegistry {
       (ext.keywords ?? []).join(' '),
       ext.software.map((s) => `${s.canonical ?? ''} ${s.name} ${s.category}`).join(' '),
       ext.protocols.map((p) => `${p.canonical ?? ''} ${p.name}`).join(' '),
-      ext.hardware.map((h) => `${h.canonical ?? ''} ${h.name} ${h.category}`).join(' '),
+      (ext.hardware ?? []).map((h) => `${h.canonical ?? ''} ${h.name} ${h.category}`).join(' '),
       domain ?? '',
     ].join(' ');
     const pageDomains = new Set<string>([...llmDomains, ...classifyDomains(pageText).map((d) => d.domain_id)]);
@@ -459,7 +459,7 @@ export class EntityRegistry {
       }
 
       // ①b 硬件/设备实体（一等实体：水听器/声学modem/声呐/接收机…）。
-      for (const h of ext.hardware) {
+      for (const h of ext.hardware ?? []) {
         const canonical = h.canonical?.trim() || h.name.trim();
         if (!canonical || isBlocked(canonical) || isBlocked(h.name)) continue;
         const res = this.resolve({ surface: h.name, canonical, kind: 'hardware', confidence: 1 }, pageHash);

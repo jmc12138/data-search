@@ -20,8 +20,11 @@ const baseExt = (over: Partial<PageExtraction> = {}): PageExtraction => ({
   language: 'en',
   software: [],
   protocols: [],
+  hardware: [],
   assets: [],
   aggregator: null,
+  primary_domain: null,
+  domains: [],
   related_urls: [],
   keywords: [],
   extraction_confidence: 0.9,
@@ -33,12 +36,12 @@ describe('extraction schema', () => {
     const p = parseExtraction({
       summary: 'hi',
       relevance: 5, // 越界
-      software: [{ name: 'OpenWebRX', category: 'weird', supported_protocols: 'HF' }],
+      software: [{ name: 'OpenWebRX', category: '  ', supported_protocols: 'HF' }],
       assets: [{ software: 'KiwiSDR', endpoint: 'http://x:8073', online_status: 'nope', access: 'bad', freq_bands: 'HF' }],
       extraction_confidence: 5,
     });
     expect(p).not.toBeNull();
-    expect(p!.software[0].category).toBe('其他'); // 坏枚举回落
+    expect(p!.software[0].category).toBe('其他'); // category 词表化：空白回落 '其他'（非空自由词表保留，见 domains 方案）
     expect(p!.software[0].supported_protocols).toEqual([]); // 非数组回落
     expect(p!.assets[0].online_status).toBe('unknown');
     expect(p!.assets[0].access).toBe('unknown');
