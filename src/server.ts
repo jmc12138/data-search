@@ -18,6 +18,7 @@ import {
   type SearchHit,
 } from './search/store.js';
 import { hybridSearch, agenticSearch, retrieveForSearch, answerStream, buildSearchExport } from './search/agent.js';
+import { handleChatCompletions, handleModels } from './search/chat.js';
 import { runGithubEnrich, githubStats, githubList, githubGet, ensureGithubTable, type EnrichStats } from './github/enrich.js';
 import { runProtocolSummarize, protocolStats, protocolList, protocolGet, ensureProtocolTable, type ProtoStats } from './protocol/summary.js';
 import { runAggregatorSummarize, aggregatorSummaryStats, aggregatorGet, ensureAggregatorSummaryTable, type AggStats } from './aggregator/summary.js';
@@ -300,6 +301,18 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
 
   if (method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
     sendBody(res, 200, { 'content-type': 'text/html; charset=utf-8' }, DASHBOARD_HTML);
+    return;
+  }
+
+  // ---------- OpenAI 兼容问答端点（供 Open WebUI 等聊天前端接入） ----------
+  if (method === 'GET' && url.pathname === '/v1/models') {
+    handleModels(res);
+    return;
+  }
+  if (method === 'POST' && url.pathname === '/v1/chat/completions') {
+    void readBody(req)
+      .then((body) => handleChatCompletions(db, res, body))
+      .catch((e) => sendJson(res, 400, { error: { message: (e as Error).message } }));
     return;
   }
 
