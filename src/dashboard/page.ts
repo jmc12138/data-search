@@ -157,7 +157,7 @@ export const DASHBOARD_HTML = `<!doctype html>
 </header>
 <div class="topnav" id="topnav">
   <div class="nav-btn active" data-page="dashboard">看板</div>
-  <div class="nav-btn" data-page="search">搜索</div>
+  <div class="nav-btn" data-page="chat">问答</div>
 </div>
 <main>
 <section class="page active" id="page-dashboard">
@@ -261,47 +261,9 @@ export const DASHBOARD_HTML = `<!doctype html>
   </div>
 </section>
 
-<!-- ===== 搜索页 ===== -->
-<section class="page" id="page-search">
-  <div class="section-title">搜索 · 检索已提炼的结构化数据（软件 / 协议 / 资产 / 聚合站）；关键词 + BGE 向量召回作为 AI 参考，AI 流式作答</div>
-  <div class="qbar">
-    <input type="text" id="s-q" placeholder="输入一个问题，如：支持 ADS-B 的开源接收机 / 带网口的水声软件…（检索库内软件/协议/资产/聚合站）" onkeydown="if(event.key==='Enter')runSearch()">
-    <select class="sel" id="s-kind">
-      <option value="all">全部类型</option>
-      <option value="software">软件</option>
-      <option value="protocol">协议</option>
-      <option value="hardware">硬件</option>
-      <option value="asset">资产</option>
-      <option value="aggregator">聚合站</option>
-    </select>
-    <button class="btn" id="s-go" onclick="runSearch()">搜索</button>
-  </div>
-  <div class="status-line">
-    <span id="s-idx" class="muted"></span>
-    <button class="btn ghost" onclick="reindex()">重建索引</button>
-    <span id="s-note" class="muted"></span>
-  </div>
-  <!-- AI 流式作答（关键词 + BGE 召回作为参考，不单独展示两栏结果） -->
-  <div class="srch-sec" id="sec-agentic">
-    <div class="sec-h">🤖 AI 回答（流式） <span class="cnt" id="s-cost"></span></div>
-    <div id="s-answer"><div class="empty">输入问题后点搜索</div></div>
-    <div id="s-groups"></div>
-    <div id="s-sub"></div>
-  </div>
-  <!-- 命中结果：看板同款一条一条；点一下展开摘要，双击弹卡片；分页；可下载全字段 JSON -->
-  <div class="srch-sec">
-    <div class="sec-h">📋 命中结果 <span class="cnt" id="s-res-cnt"></span>
-      <button class="pg-btn" id="s-dl" onclick="downloadSearchJson()" style="margin-left:auto" disabled>下载 JSON</button>
-    </div>
-    <div class="tbl-wrap"><table id="s-res"><thead><tr>
-      <th style="width:74px">类型</th><th>名称</th><th>说明</th><th style="width:130px">链接</th><th style="width:72px">相关度</th>
-    </tr></thead><tbody><tr><td colspan="5" class="empty">暂无结果</td></tr></tbody></table></div>
-    <div style="margin-top:8px"><span class="pager">
-      <button class="pg-btn" id="pg-sr-prev" onclick="srPage(-1)">‹ 上一页</button>
-      <span id="pg-sr"></span>
-      <button class="pg-btn" id="pg-sr-next" onclick="srPage(1)">下一页 ›</button>
-    </span></div>
-  </div>
+<!-- ===== 问答页：内嵌 Open WebUI（多轮对话/会话历史/记忆），后端为本服务的 /v1/chat/completions RAG 端点 ===== -->
+<section class="page" id="page-chat">
+  <iframe id="chat-frame" style="width:100%;height:calc(100vh - 118px);border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>
 </section>
 
 </main>
@@ -371,145 +333,15 @@ document.querySelectorAll('.nav-btn').forEach(b=>b.onclick=()=>{
   b.classList.add('active');
   curPage=b.dataset.page;
   $('#page-'+curPage).classList.add('active');
-  if(curPage==='search') loadIndexStats();
+  if(curPage==='chat') initChat();
 });
 
-// ===== 功能1：搜索（一次同时跑三种方式）=====
-async function loadIndexStats(){
-  try{
-    const r=await (await fetch('/api/search/stats')).json();
-    const busy=r.reindex&&r.reindex.running;
-    $('#s-idx').textContent='索引：FTS '+num(r.index.fts)+' 条 · 向量 '+num(r.index.vec)+' 条'+(busy?'（向量重建中…）':'');
-  }catch(e){}
-}
-async function reindex(){
-  $('#s-note').textContent='已触发重建，向量索引在后台生成（万级需数分钟）…';
-  try{ await fetch('/api/search/reindex',{method:'POST'}); }catch(e){}
-  setTimeout(loadIndexStats,1500);
-}
-const kindZh=(k)=>({software:'软件',protocol:'协议',hardware:'硬件',asset:'资产',aggregator:'聚合站'}[k]||k);
-const kindCls={software:'b-accent',protocol:'b-purple',hardware:'b-warn',asset:'b-good',aggregator:'b-pink'};
-
-// ---- 搜索结果状态（命中列表 + 客户端分页）----
-let srState={hits:[],groups:null,page:0,perPage:10,q:'',kind:'all'};
-let srES=null;
-
-// 涉及的实体：点击才展开（协议/软件/资产/聚合平台）。
-function groupDetails(groups){
-  const order=[['protocol','协议'],['software','软件'],['asset','资产'],['aggregator','聚合平台']];
-  const total=order.reduce((n,[k])=>n+(((groups&&groups[k])||[]).length),0);
-  if(!total)return '';
-  const secs=order.map(([k,lab])=>{
-    const list=(groups&&groups[k])||[];
-    if(!list.length)return '';
-    const chips=list.map(h=>'<span class="chip" title="'+esc((h.body||'').slice(0,160))+'">'+(h.url?'<a href="'+esc(h.url)+'" target="_blank" rel="noopener">'+esc(h.title)+'</a>':esc(h.title))+'</span>').join('');
-    return '<div class="chips" style="margin:2px 0 8px">'+lab+'（'+list.length+'）：'+chips+'</div>';
-  }).join('');
-  return '<details style="margin-top:8px"><summary class="muted" style="cursor:pointer;font-size:12px">涉及的实体（'+total+'）— 点击展开</summary><div style="margin-top:8px">'+secs+'</div></details>';
+// 问答页：懒加载内嵌的 Open WebUI（与看板同主机的 8890 端口）
+function initChat(){
+  const f=$('#chat-frame');
+  if(!f.src){ f.src=location.protocol+'//'+location.hostname+':8890/'; }
 }
 
-// 结果行：看板同款（软件→sw / 协议→pr / 聚合站→ag 可展开摘要与卡片；资产仅弹说明卡片）。
-function resRow(h,idx){
-  const canon=h.kind==='aggregator'?(h.url||''):(h.title||'');
-  const tri=h.kind==='asset'?'':'<span class="muted tri">▸</span> ';
-  return '<tr data-kind="'+esc(h.kind)+'" data-canon="'+esc(canon)+'" data-idx="'+idx+'">'+
-    '<td><span class="badge '+(kindCls[h.kind]||'')+'">'+esc(kindZh(h.kind))+'</span></td>'+
-    '<td>'+tri+'<b>'+esc(h.title||'(无标题)')+'</b></td>'+
-    '<td class="muted" style="white-space:normal">'+esc((h.body||'').slice(0,140))+'</td>'+
-    '<td>'+(h.url?link(h.url):dash)+'</td>'+
-    '<td><span class="score">'+(h.score*100).toFixed(0)+'%</span></td></tr>';
-}
-function renderResPage(){
-  const p=srState, start=p.page*p.perPage, slice=p.hits.slice(start,start+p.perPage);
-  fill('s-res',slice.map((h,i)=>resRow(h,start+i)),5);
-  bindResInteract();
-  const pages=Math.max(1,Math.ceil(p.hits.length/p.perPage)), cur=Math.min(pages,p.page+1);
-  $('#pg-sr').textContent=p.hits.length?('第 '+cur+'/'+pages+' 页 · 共 '+num(p.hits.length)+' 条'):'';
-  $('#pg-sr-prev').disabled=p.page<=0;
-  $('#pg-sr-next').disabled=start+p.perPage>=p.hits.length;
-}
-function srPage(d){
-  const p=srState, np=p.page+d;
-  if(np<0||np*p.perPage>=p.hits.length)return;
-  p.page=np; renderResPage();
-}
-function srExpand(tr){
-  const kind=tr.dataset.kind;
-  if(kind==='asset')return; // 资产无摘要展开
-  const tableId=kind==='protocol'?'pr':(kind==='aggregator'?'ag':'sw');
-  const nx=tr.nextElementSibling;
-  if(nx&&nx.classList.contains('detail-row')){ nx.remove(); tr.classList.remove('open'); return; }
-  insertDetail(tableId,tr,tr.dataset.canon);
-}
-function srCard(tr){
-  const kind=tr.dataset.kind;
-  if(kind==='asset'){
-    const h=srState.hits[Number(tr.dataset.idx)]||{};
-    $('#modal-body').innerHTML='<h3>'+esc(h.title||'资产')+'</h3><div class="msum">'+esc(h.body||'暂无详情')+'</div>'+(h.url?'<div style="margin-top:10px">'+link(h.url)+'</div>':'');
-    $('#modal').classList.add('show'); return;
-  }
-  const tableId=kind==='protocol'?'pr':(kind==='aggregator'?'ag':'sw');
-  openCard(tableId,tr.dataset.canon);
-}
-function bindResInteract(){
-  const tb=$('#s-res tbody'); if(!tb||tb.dataset.bound)return; tb.dataset.bound='1';
-  let timer=null;
-  tb.addEventListener('click',e=>{
-    if(e.target.closest('a'))return;
-    const tr=e.target.closest('tr[data-kind]'); if(!tr)return;
-    clearTimeout(timer); timer=setTimeout(()=>srExpand(tr),230);
-  });
-  tb.addEventListener('dblclick',e=>{
-    const tr=e.target.closest('tr[data-kind]'); if(!tr)return;
-    clearTimeout(timer); srCard(tr);
-  });
-}
-function downloadSearchJson(){
-  if(!srState.q)return;
-  window.open('/api/search/export?kind='+encodeURIComponent(srState.kind)+'&limit=40&q='+encodeURIComponent(srState.q),'_blank');
-}
-
-// 流式搜索：SSE 先回结果表，再逐块流式作答。
-function runSearch(){
-  const q=$('#s-q').value.trim(); if(!q)return;
-  const kind=$('#s-kind').value;
-  if(srES){ try{srES.close()}catch(e){} }
-  srState={hits:[],groups:null,page:0,perPage:10,q,kind};
-  $('#s-note').textContent=''; $('#s-go').disabled=true; $('#s-dl').disabled=true;
-  $('#s-cost').textContent=''; $('#s-groups').innerHTML=''; $('#s-sub').innerHTML='';
-  $('#s-res-cnt').textContent=''; $('#pg-sr').textContent='';
-  fill('s-res',[],5);
-  $('#s-answer').innerHTML='<div class="answer" id="s-ans-txt"><span class="muted">检索中…</span></div>';
-  let answer='';
-  const es=new EventSource('/api/search/stream?limit=40&kind='+encodeURIComponent(kind)+'&q='+encodeURIComponent(q));
-  srES=es;
-  es.addEventListener('results',ev=>{
-    let d={}; try{d=JSON.parse(ev.data)}catch(e){return;}
-    srState.hits=d.hits||[]; srState.groups=d.groups||null; srState.page=0;
-    $('#s-res-cnt').textContent=srState.hits.length?'('+srState.hits.length+')':'';
-    $('#s-dl').disabled=!srState.hits.length;
-    renderResPage();
-    $('#s-groups').innerHTML=groupDetails(d.groups);
-    $('#s-sub').innerHTML=(d.subQueries&&d.subQueries.length)
-      ?'<details style="margin-top:6px"><summary class="muted" style="cursor:pointer;font-size:12px">检索子查询（'+d.subQueries.length+'）</summary><div class="chips" style="margin-top:8px">'+d.subQueries.map(x=>'<span class="chip">'+esc(x)+'</span>').join('')+'</div></details>':'';
-    const el=$('#s-ans-txt'); if(el&&!answer)el.innerHTML='<span class="muted">AI 生成中…</span>';
-  });
-  es.addEventListener('delta',ev=>{
-    let d={}; try{d=JSON.parse(ev.data)}catch(e){return;}
-    answer+=d.t||''; const el=$('#s-ans-txt'); if(el)el.textContent=answer;
-  });
-  es.addEventListener('done',ev=>{
-    try{const d=JSON.parse(ev.data); if(d.costNote)$('#s-cost').textContent=d.costNote;}catch(e){}
-    const el=$('#s-ans-txt'); if(el&&!answer)el.innerHTML='<span class="muted">（无答案）</span>';
-    try{es.close()}catch(e){} srES=null; $('#s-go').disabled=false; loadIndexStats();
-  });
-  es.addEventListener('error',ev=>{
-    let msg=''; try{msg=JSON.parse(ev.data).message}catch(e){}
-    if(msg){ $('#s-answer').innerHTML='<div class="answer">出错：'+esc(msg)+'</div>'; }
-    else if(!answer && srES===es){ const el=$('#s-ans-txt'); if(el)el.innerHTML='<span class="muted">连接中断</span>'; }
-    try{es.close()}catch(e){} srES=null; $('#s-go').disabled=false;
-  });
-}
 
 // ===== 功能3：GitHub / 协议 摘要（内嵌看板软件页 & 协议页）=====
 const jarr=(j)=>{try{const a=JSON.parse(j||'[]');return Array.isArray(a)?a:[]}catch{return[]}};

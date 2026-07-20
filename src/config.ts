@@ -28,6 +28,8 @@ const EnvSchema = z.object({
     .string()
     .default('false')
     .transform((v) => !['', '0', 'false', 'no', 'off'].includes(v.trim().toLowerCase())),
+  // 问答回答里「下载命中 JSON」链接的对外基址（浏览器可达的本服务地址）；空=默认 http://localhost:8888。
+  PUBLIC_BASE_URL: z.string().default(''),
   // 抓网页时是否通过 proxychains 重启 CLI（true/false）。已被 CRAWL_PROXY（请求级 socks 代理，
   // 只抓取走代理，LLM/Serper/Triton 直连）取代，默认关；保留作回退开关。
   CRAWL_USE_PROXYCHAINS: z

@@ -302,14 +302,16 @@ export function keywordSearch(db: DB, q: string, kind: string, limit: number): S
      ORDER BY rank LIMIT ?`;
   const params: Array<string | number> = kindClause ? [match, kind, limit] : [match, limit];
   const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
-  // bm25 越小越相关；映射到 0~1 便于前端展示。
-  return rows.map((r) => ({
+  // bm25 为负值且越小越相关；取 -rank 后按本批最高分归一到 0~1（越相关分越高），供融合与阈值截断使用。
+  const rels = rows.map((r) => Math.max(0, -Number(r.rank)));
+  const topRel = Math.max(1e-9, ...rels);
+  return rows.map((r, i) => ({
     kind: nz(r.kind) as SearchDoc['kind'],
     ref: nz(r.ref),
     title: nz(r.title),
     body: nz(r.body).slice(0, 300),
     url: (r.url as string) || null,
-    score: 1 / (1 + Math.max(0, Number(r.rank))),
+    score: rels[i] / topRel,
   }));
 }
 

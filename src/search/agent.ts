@@ -72,12 +72,19 @@ function groupHits(hits: SearchHit[]): AgenticGroups {
   return groups;
 }
 
+// 向量分基线校准：BGE 余弦映射到 0~1 后，完全无关的内容也有 ~0.75，先扣基线再拉伸才有区分度。
+const VEC_BASELINE = 0.75;
+const VEC_SPAN = 0.2;
+
 /** 混合检索：关键词(FTS5) + 向量(BGE) 各取一批后融合。 */
 export async function hybridSearch(db: DB, q: string, kind: string, limit: number): Promise<SearchHit[]> {
   const kw = keywordSearch(db, q, kind, limit);
   let vec: SearchHit[] = [];
   try {
-    vec = await vectorSearch(db, q, kind, limit);
+    vec = (await vectorSearch(db, q, kind, limit)).map((h) => ({
+      ...h,
+      score: Math.min(1, Math.max(0, (h.score - VEC_BASELINE) / VEC_SPAN)),
+    }));
   } catch {
     /* 向量不可用则只用关键词 */
   }
@@ -99,13 +106,20 @@ async function decompose(question: string): Promise<string[]> {
   return [question];
 }
 
-/** 检索（拆子查询 → 混合召回 → 融合 → 去重 → 分组），不含 LLM 作答。 */
+// 相关度相对阈值：低于最高分该比例的命中视为弱相关，直接舍弃（limit 只是上限，不凑数）。
+const SCORE_RATIO = 0.5;
+const MIN_KEEP = 5; // 阈值再严也至少保留前几条，避免空结果
+
+/** 检索（拆子查询 → 混合召回 → 融合 → 去重 → 阈值截断 → 分组），不含 LLM 作答。
+ * 召回池放大后由阈值决定最终条数；limit 只是防爆上限，不凑数。 */
 export async function retrieveForSearch(db: DB, question: string, kind: string, limit: number): Promise<RetrieveResult> {
   const subQueries = await decompose(question);
-  const perQ = Math.max(6, Math.ceil((limit * 2) / subQueries.length));
+  const perQ = Math.max(80, Math.ceil((limit * 2) / subQueries.length));
   const lists = await Promise.all(subQueries.map((q) => hybridSearch(db, q, kind, perQ)));
-  const merged = mergeHits(lists, Math.max(limit, 60));
-  const hits = dedupHits(merged).slice(0, limit);
+  const merged = mergeHits(lists, Math.max(limit * 3, 400));
+  const deduped = dedupHits(merged);
+  const top = deduped.length ? deduped[0].score : 0;
+  const hits = deduped.filter((h, i) => i < MIN_KEEP || h.score >= top * SCORE_RATIO).slice(0, limit);
   return { subQueries, hits, groups: groupHits(hits) };
 }
 

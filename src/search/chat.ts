@@ -10,11 +10,12 @@ import { stripFences } from '../classification/prompt.js';
 import type { ChatMsg } from '../llm/transport.js';
 import { retrieveForSearch } from './agent.js';
 import type { SearchHit } from './store.js';
+import { settings } from '../config.js';
 
 type DB = InstanceType<typeof Database>;
 
 export const CHAT_MODEL_ID = 'datasearch-rag';
-const RETRIEVE_LIMIT = 24;
+const RETRIEVE_LIMIT = 40; // 命中上限；实际条数由相关度阈值截断（见 retrieveForSearch）
 const HISTORY_TURNS = 12; // 传给作答 LLM 的最近历史条数（user+assistant 合计）
 const ANSWER_MAX_TOKENS = 2048;
 
@@ -88,11 +89,13 @@ function buildContext(hits: SearchHit[]): string {
     .join('\n\n');
 }
 
-/** 答案末尾的来源清单（标题 + 链接），方便在聊天窗直接点开。 */
-function sourcesFooter(hits: SearchHit[]): string {
+/** 答案末尾的来源清单（标题 + 链接）+ 命中 JSON 下载链接，方便在聊天窗直接点开。 */
+function sourcesFooter(hits: SearchHit[], query: string): string {
   if (!hits.length) return '';
   const lines = hits.slice(0, 10).map((h, i) => `[${i + 1}] ${h.kind} · ${h.title}${h.url ? ' — ' + h.url : ''}`);
-  return `\n\n---\n检索来源（前 ${lines.length} 条 / 共 ${hits.length} 条命中）：\n${lines.join('\n')}`;
+  const base = settings.PUBLIC_BASE_URL || 'http://localhost:8888';
+  const dl = `${base}/api/search/export?kind=all&limit=200&q=${encodeURIComponent(query)}`;
+  return `\n\n---\n检索来源（前 ${lines.length} 条 / 共 ${hits.length} 条命中）：\n${lines.join('\n')}\n[⬇ 下载命中条目全字段 JSON](${dl})`;
 }
 
 function sseChunk(id: string, model: string, delta: Record<string, unknown>, finish: string | null): string {
@@ -145,7 +148,7 @@ export async function handleChatCompletions(db: DB, res: ServerResponse, body: s
     const standalone = await condenseQuestion(history, question);
     const { hits, subQueries } = await retrieveForSearch(db, standalone, 'all', RETRIEVE_LIMIT);
     const context = hits.length ? buildContext(hits) : '（本次检索没有命中任何条目）';
-    const footer = sourcesFooter(hits) + (subQueries.length > 1 ? `\n检索子查询：${subQueries.join(' / ')}` : '');
+    const footer = sourcesFooter(hits, standalone) + (subQueries.length > 1 ? `\n检索子查询：${subQueries.join(' / ')}` : '');
 
     if (stream) {
       res.writeHead(200, {
