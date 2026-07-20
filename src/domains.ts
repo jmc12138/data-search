@@ -175,6 +175,88 @@ export const CATEGORIES: CategoryDef[] = [
   { kind: 'hardware', domain_id: null, category_slug: '其他', name_zh: '其他' },
 ];
 
+/**
+ * 分类归一（category canonicalization）。
+ *
+ * 目标：LLM 抽取/人工都可能对同一概念给出近义或变体分类（如「声纳/声呐/侧扫声呐」「收发机/收发器/收发信机」
+ * 「客户端 (Python)/客户端 (Raspberry Pi)」）。若原样入库会导致分类无限增殖、看板杂乱。
+ * 因此在写入实体 category 前统一走 canonicalizeCategory：
+ *   ① 先按 kind 剥离括号后缀、归一化空白；
+ *   ② 命中「标准分类」(CATEGORIES 的 slug) → 用标准写法；
+ *   ③ 命中别名表 CATEGORY_ALIASES → 归并到标准分类；
+ *   ④ 否则保留（允许扩展新分类），空值回退「其他」。
+ *
+ * 新增目标/新分类时：优先在 CATEGORIES 登记标准分类，并把常见变体写进 CATEGORY_ALIASES，即可自动并入。
+ */
+export const CATEGORY_ALIASES: Record<CategoryDef['kind'], Record<string, string>> = {
+  software: {
+    解协议: '解码器', 解码: '解码器', 译码: '解码器', decoder: '解码器', decode: '解码器', 'decoding': '解码器',
+    仿真: '建模仿真', 建模: '建模仿真', simulation: '建模仿真', modeling: '建模仿真',
+    propagation: '建模仿真', antenna_simulator: '建模仿真', 传播建模: '建模仿真',
+    dashboard: '仪表盘', 面板: '仪表盘', panel: '仪表盘', web前端: '仪表盘', 配置前端: '仪表盘',
+    framework: '框架', 库: '框架', library: '框架', sdk: '框架',
+    logging: '日志', logger: '日志', 记录: '日志',
+    接收: 'sdr_rx', sdr接收: 'sdr_rx', 接收软件: 'sdr_rx', 'sdr_processing': 'sdr_rx',
+    发射: 'sdr_tx', sdr发射: 'sdr_tx',
+    服务器: '流服务', 服务端: '流服务', server: '流服务', 监控服务器: '流服务',
+    网络无线电服务器: '流服务', radio_server: '流服务', radio_network: '流服务', 在线服务: '流服务',
+    信号处理: '声学处理', dsp: '声学处理', dsp_audio: '声学处理',
+    工具: '辅助工具', utility: '辅助工具', tool: '辅助工具', 教学工具: '辅助工具',
+  },
+  protocol: {
+    数据链路: '数据链', 数据: '数据链', datalink: '数据链',
+    voip: '数字语音', 模拟语音: '数字语音', 语音: '数字语音',
+    水声调制: '水声通信', 水声通信制式: '水声通信', 潜艇通信: '水声通信',
+    radar_waveform: '雷达', radar: '雷达',
+    压缩: '压缩协议', 图像压缩: '压缩协议',
+    导航定位: '定位', navigation: '定位', 导航: '定位',
+  },
+  hardware: {
+    声纳: '声呐', sonar: '声呐', 侧扫声呐: '声呐', 多波束: '声呐', echosounder: '声呐', 回声测深仪: '声呐',
+    声学调制解调器: '声学modem', 水声modem: '声学modem', 调制解调器: '声学modem',
+    'acoustic_modem': '声学modem', 'acoustic modem': '声学modem', 水声通信机: '声学modem', 水下电话: '声学modem',
+    hydrophone: '水听器', 水听器阵列: '水听器', 听音器: '水听器', 声学浮标: '水听器',
+    收发机: '收发信机', 收发器: '收发信机', 收发转换器: '收发信机', 收发机套件: '收发信机', transceiver: '收发信机', 电台套件: '收发信机',
+    记录仪: '采集器', 数据记录仪: '采集器', 采集记录器: '采集器', recorder: '采集器', 记录器: '采集器', 数据采集器: '采集器',
+    receiver: '接收机', 接收器: '接收机', sdr接收机: '接收机', 'sdr设备': '接收机', 'sdr硬件': '接收机', 'sdr_addon': '接收机', sdr: '接收机',
+    sensor: '传感器', 传感器件: '传感器', 换能器: '传感器',
+    antenna: '天线', '天线/馈源': '天线', 馈源: '天线',
+    手持电台: '电台', '电台/对讲机': '电台', 对讲机: '电台', 移动无线电台: '电台', 移动电台: '电台',
+    发射机: '发射系统', 信号发生器: '发射系统', 信标: '发射系统', '信标/发射机': '发射系统',
+  },
+};
+
+/** 各 kind 的「标准分类」slug 集合（大小写无关映射到 CATEGORIES 中登记的写法）。 */
+const KNOWN_CATEGORY_BY_KIND: Record<CategoryDef['kind'], Map<string, string>> = (() => {
+  const m: Record<CategoryDef['kind'], Map<string, string>> = { software: new Map(), protocol: new Map(), hardware: new Map() };
+  for (const c of CATEGORIES) m[c.kind].set(c.category_slug.toLowerCase(), c.category_slug);
+  // 别名目标也算作标准写法（即使未在 CATEGORIES 单独登记，如「收发信机」「电台」「雷达」）。
+  for (const kind of Object.keys(CATEGORY_ALIASES) as CategoryDef['kind'][]) {
+    for (const canonical of Object.values(CATEGORY_ALIASES[kind])) m[kind].set(canonical.toLowerCase(), canonical);
+  }
+  return m;
+})();
+
+/** 去掉括号后缀（"客户端 (Python)"→"客户端"）、归一化空白。 */
+function stripCategory(raw: string): string {
+  return raw
+    .replace(/[（(][^（()]*[)）]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 把任意分类字符串归一到标准分类：命中标准/别名则归并，否则保留（可扩展），空值回退「其他」。 */
+export function canonicalizeCategory(kind: CategoryDef['kind'], raw: string | null | undefined): string {
+  const base = stripCategory((raw ?? '').trim());
+  if (!base) return '其他';
+  const key = base.toLowerCase();
+  const known = KNOWN_CATEGORY_BY_KIND[kind];
+  if (known.has(key)) return known.get(key)!;
+  const alias = CATEGORY_ALIASES[kind]?.[key];
+  if (alias) return alias;
+  return base;
+}
+
 export interface DomainScore {
   domain_id: string;
   score: number;

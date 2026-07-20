@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { normalizeEntityName } from '../taxonomy.js';
 import { urlHash } from '../normalize.js';
 import { settings } from '../config.js';
-import { classifyDomains, primaryDomain, isKnownDomain } from '../domains.js';
+import { classifyDomains, primaryDomain, isKnownDomain, canonicalizeCategory } from '../domains.js';
 import type { EntityKind, PageExtraction } from './schema.js';
 
 type DB = InstanceType<typeof Database>;
@@ -437,7 +437,7 @@ export class EntityRegistry {
         const res = this.resolve({ surface: s.name, canonical, kind: 'software', confidence: 1 }, pageHash);
         if (res.created) created.push({ entityId: res.entityId, canonical, kind: 'software' });
         this.fillMeta(res.entityId, {
-          category: s.category,
+          category: canonicalizeCategory('software', s.category),
           repo_url: s.repo_url,
           homepage: s.homepage,
           vendor_or_org: s.vendor_or_org,
@@ -465,7 +465,7 @@ export class EntityRegistry {
         const res = this.resolve({ surface: h.name, canonical, kind: 'hardware', confidence: 1 }, pageHash);
         if (res.created) created.push({ entityId: res.entityId, canonical, kind: 'hardware' });
         this.fillMeta(res.entityId, {
-          category: h.category,
+          category: canonicalizeCategory('hardware', h.category),
           homepage: h.homepage,
           vendor_or_org: h.vendor_or_org,
         });
@@ -489,7 +489,7 @@ export class EntityRegistry {
         if (isBlocked(canonical) || isBlocked(p.name)) continue;
         const res = this.resolve({ surface: p.name, canonical, kind: 'protocol', confidence: 1 }, pageHash);
         if (res.created) created.push({ entityId: res.entityId, canonical, kind: 'protocol' });
-        this.fillMeta(res.entityId, { category: p.category });
+        this.fillMeta(res.entityId, { category: canonicalizeCategory('protocol', p.category) });
         tagEntity(res.entityId, `${canonical} ${p.category} ${p.evidence ?? ''}`);
         const info = this.pageEntityPut.run({
           url_hash: pageHash,

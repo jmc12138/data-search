@@ -49,6 +49,9 @@ export const DASHBOARD_HTML = `<!doctype html>
   .bar .track{height:8px;background:#0e1420;border-radius:6px;overflow:hidden}
   .bar .fill{display:block;min-width:2px;height:100%;background:linear-gradient(90deg,var(--accent),var(--purple));border-radius:6px}
   .bar .k{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .bar .v{text-align:right;color:var(--fg)}
+  .bar.bar-hidden{display:none} .bars.bars-open .bar.bar-hidden{display:grid}
+  .bar-toggle{margin-top:2px;font-size:11px;color:var(--accent);cursor:pointer;user-select:none;width:max-content}
+  .bar-toggle:hover{text-decoration:underline}
   .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   table{width:100%;min-width:max-content;border-collapse:collapse;font-size:12.5px}
   th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:420px}
@@ -317,9 +320,28 @@ const dash='<span class="muted">-</span>';
 const link=(u,t)=>u?\`<a href="\${esc(u)}" target="_blank" rel="noopener">\${esc(t||short(u))}</a>\`:dash;
 
 function kpi(label,value,cls,sub){return \`<div class="card kpi"><div class="label">\${label}</div><div class="value \${cls||''}">\${value}</div><div class="sub">\${sub||''}</div></div>\`}
-function bars(el,rows,label){
+function bars(el,rows,label,collapseAfter){
+  if(!rows.length){el.innerHTML='<div class="empty">暂无数据</div>';return}
   const max=Math.max(1,...rows.map(r=>r.count));
-  el.innerHTML = rows.length? rows.map(r=>\`<div class="bar"><span class="k" title="\${esc(label(r))}">\${esc(label(r))}</span><span class="track"><span class="fill" style="width:\${(r.count/max*100).toFixed(1)}%"></span></span><span class="v">\${num(r.count)}</span></div>\`).join(''):'<div class="empty">暂无数据</div>';
+  // 长列表默认只展示前 collapseAfter 项，其余点击「展开全部」查看（展开状态跨刷新保留在容器 class 上）。
+  const n=(collapseAfter&&rows.length>collapseAfter+1)?collapseAfter:rows.length;
+  let html=rows.map((r,i)=>\`<div class="bar\${i>=n?' bar-hidden':''}"><span class="k" title="\${esc(label(r))}">\${esc(label(r))}</span><span class="track"><span class="fill" style="width:\${(r.count/max*100).toFixed(1)}%"></span></span><span class="v">\${num(r.count)}</span></div>\`).join('');
+  if(rows.length>n) html+=\`<div class="bar-toggle" onclick="barsToggle(this)" data-more="\${rows.length-n}">\${el.classList.contains('bars-open')?'收起 ▲':'展开全部 +'+(rows.length-n)+' ▼'}</div>\`;
+  el.innerHTML=html;
+}
+function barsToggle(t){
+  const box=t.parentElement, open=box.classList.toggle('bars-open');
+  t.textContent=open?'收起 ▲':'展开全部 +'+t.dataset.more+' ▼';
+}
+// 领域分布：把子域归堆到父域下缩进展示（父域的合计已含子域，无需再求和）。
+function domainRows(df){
+  const byId={}; df.forEach(d=>byId[d.domainId]=d);
+  const kidsBy={}; df.forEach(d=>{ if(d.parentId&&byId[d.parentId]){(kidsBy[d.parentId]=kidsBy[d.parentId]||[]).push(d);} });
+  const tops=df.filter(d=>!d.parentId||!byId[d.parentId]).slice().sort((a,b)=>b.total-a.total);
+  const row=(d,child)=>\`<tr><td style="padding-left:\${child?28:10}px">\${child?'<span class="muted">↳ </span>':''}<b>\${esc(d.nameZh)}</b>\${(!child&&kidsBy[d.domainId])?' <span class="muted" style="font-weight:400;font-size:11px">含子域</span>':''}</td><td class="muted">\${esc(d.domainId)}</td><td class="muted">\${esc(d.parentId||'')||dash}</td><td>\${num(d.software)}</td><td>\${num(d.protocol)}</td><td>\${num(d.hardware)}</td><td><b>\${num(d.total)}</b></td></tr>\`;
+  const rows=[];
+  tops.forEach(p=>{ rows.push(row(p,false)); (kidsBy[p.domainId]||[]).slice().sort((a,b)=>b.total-a.total).forEach(k=>rows.push(row(k,true))); });
+  return rows;
 }
 function synth(rows){return rows.map(r=>({count:r.count,k:r.k}));}
 function fill(id,rows,cols){
@@ -735,23 +757,23 @@ async function tick(){
   $('#tab-as').textContent=num(as.total);
   $('#tab-ag').textContent=num(ag.total);
   $('#tab-dm').textContent=num((s.domainFacet||[]).length);
-  bars($('#hwByCat'),hw.byCategory||[],(r)=>r.category);
+  bars($('#hwByCat'),hw.byCategory||[],(r)=>r.category,6);
   const df=s.domainFacet||[];
-  fill('dm',df.map(d=>\`<tr><td><b>\${esc(d.nameZh)}</b></td><td class="muted">\${esc(d.domainId)}</td><td class="muted">\${esc(d.parentId||'')||dash}</td><td>\${num(d.software)}</td><td>\${num(d.protocol)}</td><td>\${num(d.hardware)}</td><td><b>\${num(d.total)}</b></td></tr>\`),7);
+  fill('dm',domainRows(df),7);
   loadDomains();
 
   // 软件
-  bars($('#swByCat'),sw.byCategory,(r)=>r.category);
+  bars($('#swByCat'),sw.byCategory,(r)=>r.category,6);
   bars($('#swMeta'),synth([
     {k:'有代码仓库',count:sw.withRepo},{k:'待人工复核',count:sw.needsReview},{k:'软件总数',count:sw.total},
   ]),(r)=>r.k);
   // 软件/协议表格改由分页接口 loadPage 驱动，这里只刷新统计图。
 
   // 协议
-  bars($('#prByCat'),pr.byCategory,(r)=>r.category);
+  bars($('#prByCat'),pr.byCategory,(r)=>r.category,6);
 
   // 资产
-  bars($('#asBySw'),as.bySoftware,(r)=>r.software);
+  bars($('#asBySw'),as.bySoftware,(r)=>r.software,6);
   bars($('#asInfo'),synth([
     {k:'带端口',count:as.withPort},{k:'带IP',count:as.withIp},
     {k:'抽取在线',count:as.online},{k:'抽取离线',count:as.offline},{k:'状态未知',count:as.unknown},
@@ -759,7 +781,7 @@ async function tick(){
   fill('as',s.assetList.map(x=>\`<tr><td title="\${esc(x.software)}"><b>\${esc(x.software||'(未知)')}</b></td><td title="\${esc(x.url)}">\${link(x.url)}</td><td>\${esc(x.host||'')||dash}</td><td>\${x.port??dash}</td><td>\${esc(x.ip||'')||dash}</td><td>\${esc(x.version||'')||dash}</td><td>\${esc(x.operator||'')||dash}</td><td title="\${esc(x.location)}">\${esc(x.location||'')||dash}</td><td>\${accessBadge(x.access)}</td><td>\${statBadge(x.onlineStatus)}</td></tr>\`),10);
 
   // 聚合站
-  bars($('#agByType'),ag.byType,(r)=>r.aggType);
+  bars($('#agByType'),ag.byType,(r)=>r.aggType,6);
   fill('ag',s.aggregatorList.map(x=>{
     let ls='';try{ls=(JSON.parse(x.listsSoftware||'[]')||[]).join(', ')}catch{ls=x.listsSoftware||''}
     const mk=x.hasSummary?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
@@ -769,7 +791,7 @@ async function tick(){
 
   // 流水线
   bars($('#bySource'),s.frontierBySource,(r)=>r.source);
-  bars($('#byClass'),ex.byClass,(r)=>r.pageClass);
+  bars($('#byClass'),ex.byClass,(r)=>r.pageClass,6);
   fill('runs',s.runs.map(x=>\`<tr><td class="muted">\${time(x.startedAt)}</td><td>\${esc(x.mode)}</td><td>\${num(x.fetched)}</td><td>\${num(x.ok)}</td><td>\${num(x.keep)}</td><td>\${pct(x.harvestRate)}</td><td>\${num(x.asset)}</td><td>\${num(x.discovery)}</td><td>\${num(x.enqueued)}</td><td>\${num(x.blocked)}</td><td class="muted">\${dur(x.durationMs)}</td></tr>\`),11);
 }
 tick(); loadPage('sw'); loadPage('pr'); loadPage('hw');
