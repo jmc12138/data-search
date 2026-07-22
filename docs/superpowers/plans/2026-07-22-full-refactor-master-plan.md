@@ -590,6 +590,9 @@ browser 不会关闭。
 
 ### Task 4.1：种子、搜索结果和外链 SourceAdapter
 
+**状态：** completed（2026-07-23）。远端 source adapter 测试通过；seed/search/related/outlink
+统一 canonical URL 和稳定 Resource ID，`SqliteResourceRepository` 幂等合并并保留全部 provenance。
+
 **文件：** `next/src/modules/web/source.ts`、`next/src/modules/discovery/search-source.ts`、对应 tests。
 
 **验收：** 现有 seed、search、related/outlink 来源生成同等 canonical Resource；重复来源合并但保留
@@ -598,6 +601,8 @@ provenance。
 **依赖：** Checkpoint 3。
 
 ### Task 4.2：静态 HTTP FetchAdapter 和 artifact store
+
+**状态：** in_progress（2026-07-23）。开始实现受限静态 HTTP 抓取和内容 artifact 持久化。
 
 **文件：** `next/src/modules/web/http-fetch.ts`、`next/src/infrastructure/files/artifact-store.ts`、对应 tests。
 
