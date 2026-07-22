@@ -24,6 +24,7 @@
     "parity:features": "tsx tools/parity/feature-matrix.ts",
     "parity:backup": "tsx tools/parity/backup-db.ts",
     "parity:manifest": "tsx tools/parity/db-manifest.ts",
+    "parity:compare-db": "tsx tools/parity/compare-db.ts",
     "parity:baseline": "tsx tools/parity/baseline.ts",
     "test:parity": "vitest run test/parity-*.test.ts",
     "test:next": "vitest run --config next/vitest.config.ts",
