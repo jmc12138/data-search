@@ -1,6 +1,6 @@
-declare const brand: unique symbol;
+export const idBrand: unique symbol = Symbol('data-search.id-brand');
 
-export type Branded<T, Name extends string> = T & { readonly [brand]: Name };
+export type Branded<T, Name extends string> = T & { readonly [idBrand]: Name };
 
 export type RunId = Branded<string, 'RunId'>;
 export type WorkId = Branded<string, 'WorkId'>;
