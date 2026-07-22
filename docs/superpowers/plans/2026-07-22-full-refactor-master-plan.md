@@ -279,6 +279,10 @@ hash、数据库 manifest hash 以及每项验证 exit code/耗时的报告；�
 
 ## 5. 阶段 1：B contract、domain 和扩展注册
 
+**状态：** completed（2026-07-23）。远端 `datasearch-dev` 中 22 项 B 测试、独立 typecheck/build、
+import boundary 与 test-source extension contract 全部通过；A 的 379 项 TypeScript 测试、typecheck、
+build 和 24 项 Python 测试保持通过。
+
 ### Task 1.1：建立 B 独立构建和测试工程
 
 **文件：**
@@ -375,11 +379,11 @@ scheduler、repository 或通用 domain 类型。
 
 ### Checkpoint 1：B 骨架与扩展契约
 
-- [ ] B 构建、typecheck 和测试通过。
-- [ ] import boundary 测试有效。
-- [ ] domain 类型和 JSON Schema 一致。
-- [ ] test-source 模块证明扩展不需要修改 runtime。
-- [ ] A 的测试和构建仍通过。
+- [x] B 构建、typecheck 和 22 项测试通过。
+- [x] import boundary 测试有效。
+- [x] domain 类型和 JSON Schema 一致，两个 JSON Schema 均通过 Draft 2020-12 校验。
+- [x] test-source 模块完成 Resource -> Artifact -> Document 并创建下游工作，未修改 runtime。
+- [x] A 的 379 项 TypeScript 测试、typecheck、build 和 24 项 Python 测试仍通过。
 
 ## 6. 阶段 2：SQLite 数据层
 
@@ -754,8 +758,8 @@ provenance。
 | 阶段 | 状态 | 完成证据 |
 |---|---|---|
 | 0 A 基线 | completed | 57 项 feature、76 项 parity、online backup、PASS baseline report |
-| 1 B 骨架 | in_progress | build、boundary、domain、extension tests |
-| 2 数据层 | pending | migration、repository、crash tests |
+| 1 B 骨架 | completed | 22 项 B 测试、typecheck/build、boundary、domain schema、extension contract |
+| 2 数据层 | in_progress | migration、repository、crash tests |
 | 3 Runtime | pending | scheduler、lease、budget、failure tests |
 | 4 模块迁移 | pending | 完整离线 replay |
 | 5 外部接口 | pending | CLI/HTTP/Dashboard/training contracts |
