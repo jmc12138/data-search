@@ -64,7 +64,7 @@ export const BASELINE_CHECKS: readonly BaselineCheckDefinition[] = [
     'python3',
     ['-m', 'unittest', 'discover', '-s', 'training', '-p', 'test_*.py', '-v'],
   ],
-  ['parity-tests', 'npx', ['vitest', 'run', 'test/parity-*.test.ts']],
+  ['parity-tests', 'npx', ['vitest', 'run', 'test/parity-']],
 ] as const;
 
 const repositoryRoot = resolve(fileURLToPath(new URL('../../', import.meta.url)));

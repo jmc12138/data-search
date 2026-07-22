@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BASELINE_CHECKS,
   buildBaselineReport,
   collectBaselineChecks,
   redactEvidenceText,
@@ -7,6 +8,13 @@ import {
 } from '../tools/parity/baseline.js';
 
 describe('可审计 A 基线报告', () => {
+  it('parity 门禁使用 Vitest 前缀过滤而不是 shell glob', () => {
+    const parityCheck = BASELINE_CHECKS.find(([name]) => name === 'parity-tests');
+
+    expect(parityCheck).toBeDefined();
+    expect(parityCheck?.[2]).toEqual(['vitest', 'run', 'test/parity-']);
+  });
+
   it('聚合 commit、环境、contract hash 和检查结果', () => {
     expect(
       buildBaselineReport({
