@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:data-search:contracts:task-payloads:envelope:v1",
+  "title": "Data Search Task Payload Envelope v1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "taskKind": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "payloadVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "subjectKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "\\S"
+    },
+    "payload": { "$ref": "#/$defs/jsonValue" }
+  },
+  "required": [
+    "schemaVersion",
+    "taskKind",
+    "payloadVersion",
+    "subjectKey",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "jsonValue": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "array", "items": { "$ref": "#/$defs/jsonValue" } },
+        {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/jsonValue" }
+        }
+      ]
+    }
+  }
+}
