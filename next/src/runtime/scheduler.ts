@@ -3,6 +3,7 @@ import { addMilliseconds } from '../domain/ids.js';
 import type { WorkRepository } from '../application/ports/work-repository.js';
 import { AppError, isAppError } from '../domain/errors.js';
 import { ResourcePools } from './resource-pools.js';
+import { LeaseRecovery } from './recovery.js';
 import { RunScope } from './run-scope.js';
 import { TaskExecutor, type RuntimeIdFactory, type TaskExecutionOutcome } from './task-executor.js';
 
@@ -21,6 +22,8 @@ export interface SchedulerOptions {
   readonly now?: () => Instant;
   readonly leaseDurationMs?: number;
   readonly workerCount?: number;
+  readonly recoveryRetryDelayMs?: number;
+  readonly renewIntervalMs?: number;
 }
 
 function schedulerError(code: string, message: string): never {
@@ -38,6 +41,7 @@ export class Scheduler {
   readonly #now: () => Instant;
   readonly #leaseDurationMs: number;
   readonly #workerCount: number;
+  readonly #recovery: LeaseRecovery;
   #stopped = false;
 
   constructor(options: SchedulerOptions) {
@@ -60,6 +64,17 @@ export class Scheduler {
     this.#now = options.now ?? (() => new Date().toISOString() as Instant);
     this.#leaseDurationMs = leaseDurationMs;
     this.#workerCount = workerCount;
+    this.#recovery = new LeaseRecovery({
+      runId: this.#runId,
+      owner: this.#owner,
+      workRepository: this.#workRepository,
+      pools: this.#pools,
+      idFactory: this.#idFactory,
+      now: this.#now,
+      leaseDurationMs: this.#leaseDurationMs,
+      retryDelayMs: options.recoveryRetryDelayMs,
+      renewIntervalMs: options.renewIntervalMs,
+    });
     this.#scope.onStopClaiming('scheduler', () => {
       this.#stopped = true;
     });
@@ -74,6 +89,7 @@ export class Scheduler {
       return Object.freeze({ disposition: 'idle', processed: 0 });
     }
     const now = this.#now();
+    await this.#recovery.sweep(this.#scope.signal);
     await this.releaseReadyRetries(now);
     const claimed = await this.withSqliteWrite(() =>
       this.#workRepository.claimNext({
@@ -87,10 +103,22 @@ export class Scheduler {
     );
     if (!claimed) return Object.freeze({ disposition: 'idle', processed: 0 });
 
-    const result = await this.#scope.run(`work:${claimed.workId}`, (signal) =>
-      this.#executor.execute(claimed, signal),
-    );
-    return Object.freeze({ ...result, processed: 1 });
+    const taskController = new AbortController();
+    const forwardAbort = () => taskController.abort(this.#scope.signal.reason);
+    if (this.#scope.signal.aborted) forwardAbort();
+    else this.#scope.signal.addEventListener('abort', forwardAbort, { once: true });
+    const heartbeat = this.#recovery.startHeartbeat(claimed, taskController.signal, (error) => {
+      taskController.abort(error);
+    });
+    try {
+      const result = await this.#scope.run(`work:${claimed.workId}`, () =>
+        this.#executor.execute(claimed, taskController.signal),
+      );
+      return Object.freeze({ ...result, processed: 1 });
+    } finally {
+      heartbeat.stop();
+      this.#scope.signal.removeEventListener('abort', forwardAbort);
+    }
   }
 
   async runUntilIdle(): Promise<SchedulerRunResult> {

@@ -489,7 +489,7 @@ A 的 379 项 TypeScript 测试和 build 保持通过。
 
 ## 7. 阶段 3：统一 runtime
 
-**状态：** in_progress（2026-07-23）。Task 3.1 至 Task 3.4 已完成，继续 Task 3.5。
+**状态：** in_progress（2026-07-23）。Task 3.1 至 Task 3.5 已完成，继续 Task 3.6。
 
 ### Task 3.1：重试策略和错误分类
 
@@ -547,6 +547,9 @@ browser 不会关闭。
 **依赖：** Tasks 2.3、3.3。
 
 ### Task 3.5：租约续期和过期恢复
+
+**状态：** completed（2026-07-23）。远端 `datasearch-dev` 中 B 全量 76 项测试、typecheck
+和 build 通过；覆盖主动续租、heartbeat、过期 sweep 单次恢复、旧 owner 延迟完成拒绝。
 
 **文件：**
 
@@ -770,7 +773,7 @@ provenance。
 | 0 A 基线 | completed | 57 项 feature、76 项 parity、online backup、PASS baseline report |
 | 1 B 骨架 | completed | 22 项 B 测试、typecheck/build、boundary、domain schema、extension contract |
 | 2 数据层 | completed | 49 项 B 测试、A 379 项测试、WAL 迁移、只读源、确定性 A/B 数据对照 |
-| 3 Runtime | in_progress | Task 3.1-3.4 已完成；73 项 B 测试、typecheck/build 通过，继续 lease recovery |
+| 3 Runtime | in_progress | Task 3.1-3.5 已完成；76 项 B 测试、typecheck/build 通过，继续 budget/usage |
 | 4 模块迁移 | pending | 完整离线 replay |
 | 5 外部接口 | pending | CLI/HTTP/Dashboard/training contracts |
 | 6 A/B 验证 | pending | parity、performance、rollback reports |

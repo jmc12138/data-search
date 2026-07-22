@@ -211,6 +211,24 @@ export class SqliteWorkRepository implements WorkRepository {
     );
   }
 
+  listExpiredLeases(input: { readonly runId: RunId; readonly now: Instant }): readonly WorkRecord[] {
+    return Object.freeze(
+      this.database
+        .prepare<[string, string], WorkRow>(
+          `SELECT w.*
+             FROM work_items w
+             JOIN pipeline_runs r ON r.run_id = w.run_id
+            WHERE w.run_id = ?
+              AND r.status = 'running'
+              AND w.status = 'processing'
+              AND w.lease_until <= ?
+            ORDER BY w.lease_until, w.priority DESC, w.created_at, w.work_id`,
+        )
+        .all(input.runId, input.now)
+        .map((row) => this.toRecord(row)),
+    );
+  }
+
   claimNext(input: ClaimNextInput): WorkRecord | null {
     return this.writeTransaction(() => {
       const row = this.database
