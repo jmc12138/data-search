@@ -387,6 +387,10 @@ scheduler、repository 或通用 domain 类型。
 
 ## 6. 阶段 2：SQLite 数据层
 
+**状态：** completed（2026-07-23）。远端 `datasearch-dev` 中 49 项 B 测试、独立 typecheck/build、
+多连接 claim、事务故障回滚、WAL online backup、只读 Legacy 迁移和 A/B 数据映射对照全部通过；
+A 的 379 项 TypeScript 测试和 build 保持通过。
+
 ### Task 2.1：连接配置和 versioned migrator
 
 **文件：**
@@ -478,12 +482,14 @@ scheduler、repository 或通用 domain 类型。
 
 ### Checkpoint 2：数据层可恢复
 
-- [ ] migrations、repositories 和 legacy migration 测试通过。
-- [ ] 多连接 claim 与事务故障测试通过。
-- [ ] A fixture database 迁移报告无未解释丢失。
-- [ ] B/A 全量测试和构建均通过。
+- [x] migrations、repositories 和 legacy migration 测试通过。
+- [x] 多连接 claim 与事务故障测试通过。
+- [x] A fixture database 迁移报告无未解释丢失。
+- [x] B/A 全量测试和构建均通过。
 
 ## 7. 阶段 3：统一 runtime
+
+**状态：** in_progress（2026-07-23）。Checkpoint 2 已通过，开始 Task 3.1。
 
 ### Task 3.1：重试策略和错误分类
 
@@ -759,8 +765,8 @@ provenance。
 |---|---|---|
 | 0 A 基线 | completed | 57 项 feature、76 项 parity、online backup、PASS baseline report |
 | 1 B 骨架 | completed | 22 项 B 测试、typecheck/build、boundary、domain schema、extension contract |
-| 2 数据层 | in_progress | migration、repository、crash tests |
-| 3 Runtime | pending | scheduler、lease、budget、failure tests |
+| 2 数据层 | completed | 49 项 B 测试、A 379 项测试、WAL 迁移、只读源、确定性 A/B 数据对照 |
+| 3 Runtime | in_progress | Checkpoint 2 已通过，开始 retry policy 和 error classifier |
 | 4 模块迁移 | pending | 完整离线 replay |
 | 5 外部接口 | pending | CLI/HTTP/Dashboard/training contracts |
 | 6 A/B 验证 | pending | parity、performance、rollback reports |
