@@ -1,0 +1,202 @@
+[
+  {
+    "id": "http.dashboard.root",
+    "featureId": "http.dashboard",
+    "method": "GET",
+    "path": "/",
+    "expected": { "status": 200, "contentType": "text/html", "bodyContains": ["资产发现看板"] }
+  },
+  {
+    "id": "http.dashboard.index",
+    "featureId": "http.dashboard",
+    "method": "GET",
+    "path": "/index.html",
+    "expected": { "status": 200, "contentType": "text/html", "bodyContains": ["资产发现看板"] }
+  },
+  {
+    "id": "http.openai.models.empty-db",
+    "featureId": "http.openai.models",
+    "method": "GET",
+    "path": "/v1/models",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["object", "data"] }
+  },
+  {
+    "id": "http.openai.chat.invalid-json",
+    "featureId": "http.openai.chat",
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "body": "{",
+    "expected": { "status": 400, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.snapshot.empty-db",
+    "featureId": "http.snapshot",
+    "method": "GET",
+    "path": "/api/snapshot",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["pages", "frontier", "db"] }
+  },
+  {
+    "id": "http.export.invalid-type",
+    "featureId": "http.export",
+    "method": "GET",
+    "path": "/api/export",
+    "expected": { "status": 400, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.search.missing-query",
+    "featureId": "http.search",
+    "method": "GET",
+    "path": "/api/search",
+    "expected": { "status": 400, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.search.stream.missing-query",
+    "featureId": "http.search.stream",
+    "method": "GET",
+    "path": "/api/search/stream",
+    "expected": { "status": 200, "contentType": "text/event-stream", "events": ["error"] }
+  },
+  {
+    "id": "http.search.export.missing-query",
+    "featureId": "http.search.export",
+    "method": "GET",
+    "path": "/api/search/export",
+    "expected": { "status": 400, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.search.stats.empty-db",
+    "featureId": "http.search.stats",
+    "method": "GET",
+    "path": "/api/search/stats",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["index", "reindex"] }
+  },
+  {
+    "id": "http.search.reindex.unauthorized",
+    "featureId": "http.search.reindex",
+    "method": "POST",
+    "path": "/api/search/reindex",
+    "expected": { "status": 401, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.github.enrich.unauthorized",
+    "featureId": "http.github.enrich",
+    "method": "POST",
+    "path": "/api/github/enrich",
+    "body": "{}",
+    "expected": { "status": 401, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.github.status.empty-db",
+    "featureId": "http.github.read",
+    "method": "GET",
+    "path": "/api/github/status",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["state", "stats"] }
+  },
+  {
+    "id": "http.github.list.empty-db",
+    "featureId": "http.github.read",
+    "method": "GET",
+    "path": "/api/github/list",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["list", "stats"] }
+  },
+  {
+    "id": "http.software.page.empty-db",
+    "featureId": "http.software.page",
+    "method": "GET",
+    "path": "/api/software/page",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["rows", "total", "offset", "limit"] }
+  },
+  {
+    "id": "http.protocol.page.empty-db",
+    "featureId": "http.protocol.page",
+    "method": "GET",
+    "path": "/api/protocol/page",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["rows", "total", "offset", "limit"] }
+  },
+  {
+    "id": "http.hardware.page.empty-db",
+    "featureId": "http.hardware.page",
+    "method": "GET",
+    "path": "/api/hardware/page",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["rows", "total", "offset", "limit"] }
+  },
+  {
+    "id": "http.domains.empty-db",
+    "featureId": "http.domains",
+    "method": "GET",
+    "path": "/api/domains",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["domains"] }
+  },
+  {
+    "id": "http.timeseries.empty-db",
+    "featureId": "http.timeseries",
+    "method": "GET",
+    "path": "/api/timeseries",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["bucketMinutes", "points"] }
+  },
+  {
+    "id": "http.domain-summary.status.empty-db",
+    "featureId": "http.domain-summary",
+    "method": "GET",
+    "path": "/api/domain-summary/status",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["stats"] }
+  },
+  {
+    "id": "http.github.get.missing-key",
+    "featureId": "http.github.read",
+    "method": "GET",
+    "path": "/api/github/get",
+    "expected": { "status": 400, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.protocol-summary.unauthorized",
+    "featureId": "http.protocol-summary",
+    "method": "POST",
+    "path": "/api/protocol/summarize",
+    "body": "{}",
+    "expected": { "status": 401, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.protocol.status.empty-db",
+    "featureId": "http.protocol-summary",
+    "method": "GET",
+    "path": "/api/protocol/status",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["state", "stats"] }
+  },
+  {
+    "id": "http.protocol.list.empty-db",
+    "featureId": "http.protocol-summary",
+    "method": "GET",
+    "path": "/api/protocol/list",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["list", "stats"] }
+  },
+  {
+    "id": "http.protocol.get.missing-key",
+    "featureId": "http.protocol-summary",
+    "method": "GET",
+    "path": "/api/protocol/get",
+    "expected": { "status": 400, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.aggregator-summary.unauthorized",
+    "featureId": "http.aggregator-summary",
+    "method": "POST",
+    "path": "/api/aggregator/enrich",
+    "body": "{}",
+    "expected": { "status": 401, "contentType": "application/json", "jsonKeys": ["error"] }
+  },
+  {
+    "id": "http.aggregator.status.empty-db",
+    "featureId": "http.aggregator-summary",
+    "method": "GET",
+    "path": "/api/aggregator/status",
+    "expected": { "status": 200, "contentType": "application/json", "jsonKeys": ["state", "stats"] }
+  },
+  {
+    "id": "http.aggregator.get.missing-key",
+    "featureId": "http.aggregator-summary",
+    "method": "GET",
+    "path": "/api/aggregator/get",
+    "expected": { "status": 400, "contentType": "application/json", "jsonKeys": ["error"] }
+  }
+]

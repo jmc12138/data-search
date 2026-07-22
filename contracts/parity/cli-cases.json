@@ -1,0 +1,349 @@
+[
+  {
+    "id": "cli.search.command",
+    "featureId": "cli.search",
+    "role": "normal",
+    "kind": "inspection",
+    "source": "src/cli.ts",
+    "contains": [".command('search <input>')", "关键词 txt → Serper 检索"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.search.help",
+    "featureId": "cli.search",
+    "role": "error-or-help",
+    "kind": "inspection",
+    "source": "src/cli.ts",
+    "contains": [".option('--max-pages <n>'", ".option('--no-render'"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.crawl-urls.command",
+    "featureId": "cli.crawl-urls",
+    "role": "normal",
+    "kind": "inspection",
+    "source": "src/cli.ts",
+    "contains": [".command('crawl-urls [input]')", "默认 data/urls.txt"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.crawl-urls.help",
+    "featureId": "cli.crawl-urls",
+    "role": "error-or-help",
+    "kind": "inspection",
+    "source": "src/cli.ts",
+    "contains": [".option('--max-pages <n>'", ".option('--dir <path>'"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.expand.command",
+    "featureId": "cli.expand",
+    "role": "normal",
+    "kind": "inspection",
+    "source": "src/cli.ts",
+    "contains": [".command('expand <input>')", "自主扩展关键词"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.expand.help",
+    "featureId": "cli.expand",
+    "role": "error-or-help",
+    "kind": "inspection",
+    "source": "src/cli.ts",
+    "contains": ["--max-turns <n>", "--no-web-search", "--db <path>"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.focus-crawl.defaults",
+    "featureId": "cli.focus-crawl",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/crawl-focused.ts",
+    "exportName": "parseFocusCrawlArgs",
+    "argv": [],
+    "expected": {
+      "value": {
+        "seeds": "data/urls.txt",
+        "db": "data/search.db",
+        "maxPages": 100,
+        "batch": 20,
+        "provider": "qwen4b",
+        "semantic": true,
+        "classify": true,
+        "robots": true,
+        "mode": "focused",
+        "outDir": "data/focus",
+        "budgetUsd": 0
+      }
+    }
+  },
+  {
+    "id": "cli.focus-crawl.invalid-provider",
+    "featureId": "cli.focus-crawl",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/crawl-focused.ts",
+    "exportName": "parseFocusCrawlArgs",
+    "argv": ["--provider", "unknown"],
+    "expected": { "errorContains": "--provider 必须是" }
+  },
+  {
+    "id": "cli.pipeline.defaults",
+    "featureId": "cli.pipeline",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/pipeline.ts",
+    "exportName": "parsePipelineArgs",
+    "argv": [],
+    "expected": {
+      "value": {
+        "seeds": "data/urls.txt",
+        "db": "data/search.db",
+        "outDir": "data/focus",
+        "provider": "qwen4b",
+        "budgetUsd": 0,
+        "crawlPages": 500,
+        "extractLimit": 300,
+        "searchLimit": 40,
+        "maxRounds": 0,
+        "parallel": true
+      }
+    }
+  },
+  {
+    "id": "cli.pipeline.invalid-crawl-pages",
+    "featureId": "cli.pipeline",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/pipeline.ts",
+    "exportName": "parsePipelineArgs",
+    "argv": ["--crawl-pages", "0"],
+    "expected": { "errorContains": "--crawl-pages 必须大于 0" }
+  },
+  {
+    "id": "cli.report.defaults",
+    "featureId": "cli.report",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/report.ts",
+    "exportName": "parseReportArgs",
+    "argv": [],
+    "expected": { "value": { "db": "data/search.db", "limit": 50, "format": "text" } }
+  },
+  {
+    "id": "cli.report.invalid-format",
+    "featureId": "cli.report",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/report.ts",
+    "exportName": "parseReportArgs",
+    "argv": ["--format", "xml"],
+    "expected": { "errorContains": "--format 必须是 text/html/csv" }
+  },
+  {
+    "id": "cli.extract.defaults",
+    "featureId": "cli.extract",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/extract.ts",
+    "exportName": "parseExtractArgs",
+    "argv": [],
+    "expected": {
+      "value": {
+        "db": "data/search.db",
+        "limit": 500,
+        "concurrency": 400,
+        "feedback": true,
+        "watch": false,
+        "intervalMs": 5000,
+        "budgetUsd": 0
+      }
+    }
+  },
+  {
+    "id": "cli.extract.invalid-limit",
+    "featureId": "cli.extract",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/extract.ts",
+    "exportName": "parseExtractArgs",
+    "argv": ["--limit", "0"],
+    "expected": { "errorContains": "--limit 必须大于 0" }
+  },
+  {
+    "id": "cli.search-expand.defaults",
+    "featureId": "cli.search-expand",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/search-expand.ts",
+    "exportName": "parseSearchExpandArgs",
+    "argv": [],
+    "expected": {
+      "value": {
+        "db": "data/search.db",
+        "limit": 20,
+        "pages": 10,
+        "watch": false,
+        "intervalMs": 5000
+      }
+    }
+  },
+  {
+    "id": "cli.search-expand.invalid-pages",
+    "featureId": "cli.search-expand",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/search-expand.ts",
+    "exportName": "parseSearchExpandArgs",
+    "argv": ["--pages", "0"],
+    "expected": { "errorContains": "--pages 必须大于 0" }
+  },
+  {
+    "id": "cli.score-candidates.defaults",
+    "featureId": "cli.score-candidates",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/score-candidates.ts",
+    "exportName": "parseScoreCandidatesArgs",
+    "argv": [],
+    "expected": {
+      "value": {
+        "db": "data/search.db",
+        "limit": 200,
+        "threshold": 0.25,
+        "watch": false,
+        "intervalMs": 3000
+      }
+    }
+  },
+  {
+    "id": "cli.score-candidates.invalid-threshold",
+    "featureId": "cli.score-candidates",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/score-candidates.ts",
+    "exportName": "parseScoreCandidatesArgs",
+    "argv": ["--threshold", "2"],
+    "expected": { "errorContains": "--threshold 需要一个 [0,1] 的小数" }
+  },
+  {
+    "id": "cli.dashboard.defaults",
+    "featureId": "cli.dashboard",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/server.ts",
+    "exportName": "parseServerArgs",
+    "argv": [],
+    "expected": { "value": { "db": "data/search.db", "port": 5173, "host": "0.0.0.0" } }
+  },
+  {
+    "id": "cli.dashboard.invalid-port",
+    "featureId": "cli.dashboard",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/server.ts",
+    "exportName": "parseServerArgs",
+    "argv": ["--port", "0"],
+    "expected": { "errorContains": "--port 必须在 1..65535" }
+  },
+  {
+    "id": "cli.classify.defaults",
+    "featureId": "cli.classify",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/classify.ts",
+    "exportName": "parseClassifyArgs",
+    "argv": [],
+    "expected": {
+      "value": {
+        "limit": 0,
+        "redo": false,
+        "concurrency": null,
+        "glmConcurrency": null,
+        "deepseekConcurrency": null,
+        "dryRun": false,
+        "random": false,
+        "rollupOnly": false,
+        "model": "both",
+        "db": "data/search.db"
+      }
+    }
+  },
+  {
+    "id": "cli.classify.invalid-model",
+    "featureId": "cli.classify",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/classify.ts",
+    "exportName": "parseClassifyArgs",
+    "argv": ["--model", "unknown"],
+    "expected": { "errorContains": "--model 必须是 both" }
+  },
+  {
+    "id": "cli.compare-labels.command",
+    "featureId": "cli.compare-labels",
+    "role": "normal",
+    "kind": "inspection",
+    "source": "src/compare-labels.ts",
+    "contains": ["docs/双模型标签对比.md", "docs/双模型标签对比.json"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.compare-labels.invalid-argument",
+    "featureId": "cli.compare-labels",
+    "role": "error-or-help",
+    "kind": "inspection",
+    "source": "src/compare-labels.ts",
+    "contains": ["未知参数:", "--db", "--md", "--json"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.dataset.defaults",
+    "featureId": "cli.dataset",
+    "role": "normal",
+    "kind": "parser",
+    "module": "src/build-dataset.ts",
+    "exportName": "parseDatasetArgs",
+    "argv": [],
+    "expected": {
+      "value": {
+        "db": "data/search.db",
+        "out": "data/dataset",
+        "budget": 8000,
+        "valRatio": 10,
+        "seed": 42,
+        "limit": 0,
+        "noTokenizer": false,
+        "provider": "consensus"
+      }
+    }
+  },
+  {
+    "id": "cli.dataset.invalid-val-ratio",
+    "featureId": "cli.dataset",
+    "role": "error-or-help",
+    "kind": "parser",
+    "module": "src/build-dataset.ts",
+    "exportName": "parseDatasetArgs",
+    "argv": ["--val-ratio", "101"],
+    "expected": { "errorContains": "--val-ratio 需在 0~100 之间" }
+  },
+  {
+    "id": "cli.probe.command",
+    "featureId": "cli.probe",
+    "role": "normal",
+    "kind": "inspection",
+    "source": "src/probe.ts",
+    "contains": ["--- Phase 0 连通性探针 ---", "async function main(): Promise<void>"],
+    "expected": { "matched": true }
+  },
+  {
+    "id": "cli.probe.missing-config",
+    "featureId": "cli.probe",
+    "role": "error-or-help",
+    "kind": "inspection",
+    "source": "src/probe.ts",
+    "contains": ["DEEPSEEK_API_KEY 未设置", "SERPER_API_KEY 未设置"],
+    "expected": { "matched": true }
+  }
+]
