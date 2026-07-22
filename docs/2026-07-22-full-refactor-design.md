@@ -44,6 +44,8 @@
 5. CLI、HTTP、Dashboard 和 Python 训练只依赖稳定 contract，不依赖基础设施实现。
 6. B 必须能够从 A 的数据库快照迁移，并通过自动化对照证明外部功能等价。
 7. 最终仓库只保留 B，不长期维护两个生产实现。
+8. 核心面向通用资源接入，而不是只面向 HTML Page；以后增加 API、文件、RSS、Git 仓库或
+   测绘来源时，不需要修改 scheduler 和通用任务状态机。
 
 ## 4. 非目标
 
@@ -52,6 +54,10 @@
 - 不追求逐字节相同的日志、时间戳、随机 ID 或 LLM 自然语言文本。
 - 不重写已经通过特征测试证明正确的纯函数和算法；它们会迁移到新边界并接受新测试。
 - 自动化对照不调用付费 API，使用录制响应和 fake provider。
+- 第一版只实现 A 已有的网页和 PDF 能力；API、文件、RSS、Git 等先定义扩展契约和测试模块，
+  不提前实现尚无实际需求的业务逻辑。
+- 第一版不提供运行时动态加载第三方插件。模块采用编译期显式注册，避免插件版本和加载安全
+  复杂度影响个人工具的稳健性。
 
 ## 5. 总体架构
 
@@ -79,6 +85,10 @@ next/
     domain/                  实体、值对象、任务状态机、领域错误
     application/             用例、任务 handler、端口接口、流水线图
     runtime/                 scheduler、worker pool、租约、重试、取消
+    modules/
+      web/                   网页发现、抓取、HTML 解析和链接扩展
+      pdf/                   PDF artifact 解析
+      test-source/           仅用于证明扩展边界的测试模块
     infrastructure/
       sqlite/                migration、repository、transaction、projection
       providers/             DeepSeek、GLM、Qwen、Serper、Tavily adapter
@@ -100,19 +110,42 @@ A 与 B 不得相互导入实现。可共享内容限于 `contracts/` 中的 JSO
 最终切换时删除旧 `src/`，把 `next/src/` 和 `next/test/` 提升为正式目录，同时清理临时的
 `:next` scripts 和 parity 适配层。
 
+### 5.1 通用资源接入模型
+
+核心数据流从 Page 提升为五层模型：
+
+```text
+Source -> Resource -> Artifact -> Document -> Facts
+```
+
+- **Source**：产生待处理资源的来源，如种子文件、搜索、sitemap、RSS、API 或测绘平台。
+- **Resource**：一个可领取的外部对象引用，可以是 URL、文件、仓库或 API endpoint；标识和
+  规范化规则由对应 adapter 定义，不强迫所有资源伪装成 URL。
+- **Artifact**：获取后的不可变原始制品，如 HTML、PDF、JSON、图片或仓库快照。优先按内容
+  哈希存储，任务表只保存引用。
+- **Document**：从 artifact 解析出的统一文档，包含标题、文本、链接、media type、语言和
+  结构化元数据，供分类与抽取使用。
+- **Facts**：软件、协议、资产、领域和关系等经过校验的业务事实，继续使用各自的类型化表，
+  不塞进一个通用 JSON 大表。
+
+该分层把“如何发现”“如何获取”“如何解析”和“如何理解业务事实”分开。新增数据源通常只
+增加一个 SourceAdapter；新增格式只增加 FetchAdapter 或 DocumentParser；不会修改任务引擎。
+
 ## 6. 统一任务引擎
 
 ### 6.1 流水线图
 
 ```text
-FETCH
-  -> CLASSIFY
-     -> EXTRACT
-        -> GENERATE_KEYWORDS -> SEARCH -> SCORE_CANDIDATE -> FETCH
-        -> ENRICH_GITHUB
-        -> SUMMARIZE_PROTOCOL
-        -> SUMMARIZE_AGGREGATOR
-        -> UPDATE_SEARCH_INDEX
+DISCOVER_RESOURCE
+  -> FETCH_RESOURCE
+     -> PARSE_ARTIFACT
+        -> CLASSIFY_DOCUMENT
+           -> EXTRACT_FACTS
+              -> GENERATE_KEYWORDS -> SEARCH -> SCORE_RESOURCE -> FETCH_RESOURCE
+              -> ENRICH_GITHUB
+              -> SUMMARIZE_PROTOCOL
+              -> SUMMARIZE_AGGREGATOR
+              -> UPDATE_SEARCH_INDEX
 ```
 
 各阶段不再拥有 watch loop。handler 接收显式 `TaskContext` 和类型化 payload，返回类型化结果；
@@ -166,6 +199,35 @@ flush event、关闭资源”的顺序执行。
 调度器根据队列深度、预算和资源池容量决定是否领取任务。下游积压达到高水位后，上游暂停
 领取，避免 crawl 无限生产导致内存、数据库和费用失控。
 
+### 6.5 类型化模块注册
+
+任务引擎不能维护随功能增长而膨胀的中央 `switch(task.kind)`。每个模块通过编译期
+`TaskRegistry` 显式注册能力：
+
+```typescript
+interface TaskDefinition<P, R> {
+  kind: TaskKind;
+  payloadVersion: number;
+  payloadSchema: Schema<P>;
+  resultSchema: Schema<R>;
+  resourceClass: ResourceClass;
+  retryPolicy: RetryPolicy;
+  idempotencyKey(payload: P): string;
+  handle(context: TaskContext, payload: P): Promise<R>;
+  next(result: R): NewWorkItem[];
+}
+
+interface PipelineModule {
+  name: string;
+  taskDefinitions(): TaskDefinition<unknown, unknown>[];
+  migrations(): Migration[];
+}
+```
+
+模块可以贡献任务定义和版本化 migration，但不能直接控制 scheduler。HTTP route、Dashboard
+read model 等 interface 扩展由各自 registry 管理，不混入任务模块。注册表在进程启动时冻结，
+重复 task kind、迁移版本冲突或 schema 不完整会使启动立即失败。
+
 ## 7. 新数据模型
 
 ### 7.1 运行与任务
@@ -209,7 +271,33 @@ payload 使用 versioned Zod/JSON Schema 校验。任务状态、租约和查询
 预算只聚合 `usage_events`，不再依赖进程级 sink。provider request ID 或本地 request hash
 用于防止重试响应被重复记费。
 
-### 7.3 领域事实和关系
+### 7.3 资源、制品和文档
+
+`resources`
+
+- `resource_id`、`resource_kind`、`canonical_key`
+- `source_kind`、`source_ref`
+- `display_uri`、`metadata_json`
+- `first_seen_at`、`last_seen_at`
+- 唯一键：`resource_kind + canonical_key`
+
+`artifacts`
+
+- `artifact_id`、`resource_id`、`content_hash`
+- `media_type`、`byte_length`、`storage_ref`
+- `fetch_metadata_json`、`created_at`
+
+`documents`
+
+- `document_id`、`artifact_id`、`parser_kind`、`parser_version`
+- `title`、`text_ref`、`language`、`metadata_json`
+- `content_hash`、`created_at`
+
+artifact 不可变；同一 resource 可以随时间产生多个 artifact。document 记录 parser version，
+解析器升级后可以从已有 artifact 重建，无需重新访问外部来源。需要检索或约束的字段保持为
+普通列；只把格式特有、无需通用查询的元数据放入 JSON。
+
+### 7.4 领域事实和关系
 
 保留 pages、labels、extractions、entities、asset instances、summaries 等事实概念，但统一：
 
@@ -225,7 +313,7 @@ payload 使用 versioned Zod/JSON Schema 校验。任务状态、租约和查询
 
 生产者只替换自己的 assertions，不能删除其他来源的证据。
 
-### 7.4 schema 管理
+### 7.5 schema 管理
 
 数据库启动流程严格分离：
 
@@ -252,8 +340,23 @@ interface UsageRecorder {
   spent(runId: RunId): Money;
 }
 
-interface PageFetcher {
-  fetch(input: FetchRequest, signal: AbortSignal): Promise<FetchResult>;
+interface SourceAdapter {
+  discover(context: SourceContext, signal: AbortSignal): AsyncIterable<ResourceRef>;
+}
+
+interface FetchAdapter {
+  supports(resource: ResourceRef): boolean;
+  fetch(resource: ResourceRef, signal: AbortSignal): Promise<ArtifactRef>;
+}
+
+interface DocumentParser {
+  supports(artifact: ArtifactDescriptor): boolean;
+  parse(artifact: ArtifactRef, signal: AbortSignal): Promise<DocumentDraft>;
+}
+
+interface FactExtractor {
+  supports(document: Document): boolean;
+  extract(document: Document, signal: AbortSignal): Promise<FactBatch>;
 }
 
 interface SearchProvider {
@@ -263,6 +366,8 @@ interface SearchProvider {
 
 所有 adapter 通过构造函数接收配置，不读取全局 `settings`。外部响应在 adapter 边界通过 Zod
 校验，application 只处理内部类型。错误统一为带 `code`、`retryable`、`cause` 的结构化错误。
+adapter 选择由 registry 根据 capability 完成；没有匹配能力时产生明确的 terminal error，
+而不是静默跳过。
 
 ## 9. 外部接口兼容
 
@@ -345,6 +450,8 @@ status、延迟和错误类型，但不保存 API key。
    写失败、客户端断开和 graceful shutdown。
 5. **E2E replay**：从 seed 到 dashboard/search index 的完整离线流水线。
 6. **A/B parity**：CLI、HTTP、数据库、导出、搜索和训练 contract 对照。
+7. **Extension contract**：注册一个仅测试用 Source、Fetch 和 Parser 模块，不修改 runtime，
+   即可完成 `Resource -> Artifact -> Document` 并生成下游任务。
 
 ### 11.3 稳健性门槛
 
@@ -354,6 +461,8 @@ status、延迟和错误类型，但不保存 API key。
 - 连续 429 或 5xx 遵守退避和最大尝试次数，不出现 busy loop。
 - 连续三次完整离线 pipeline replay 的最终规范化数据一致。
 - 运行中队列、usage、attempt 和 run 状态可以解释每个任务当前所处位置。
+- 新增测试模块时不修改 scheduler、work repository 或通用 schema；禁用该模块后，其他模块
+  的任务领取和恢复行为不变。
 
 ## 12. 性能和可观测性
 
@@ -381,7 +490,8 @@ status、延迟和错误类型，但不保存 API key。
 ### 阶段 1：B 工程骨架和 contract
 
 - 创建 `next/`、依赖边界和独立 build/test scripts。
-- 定义 domain ID、错误、task payload 和接口 contract。
+- 定义 domain ID、错误、task payload、通用资源模型和接口 contract。
+- 实现 TaskRegistry、模块冲突校验和 test-source 扩展测试。
 - 禁止 B 导入 A 实现。
 
 退出条件：空 B 应用可构建、测试，边界检查生效。
@@ -403,8 +513,9 @@ status、延迟和错误类型，但不保存 API key。
 
 ### 阶段 4：迁移流水线 handler
 
-按依赖顺序迁移：fetch、classify、extract、keyword、search、score、enrich、summary、index。
-每个 handler 完成后都运行独立 contract test 和小型闭环 replay。
+按依赖顺序迁移：web source、fetch、HTML/PDF parser、classify、extract、keyword、search、
+score、enrich、summary、index。每个 handler 完成后都运行独立 contract test 和小型闭环
+replay。API、文件、RSS 和 Git 只运行扩展 contract，不在本阶段实现实际 adapter。
 
 退出条件：B 可以离线完成完整发现闭环。
 
@@ -478,9 +589,12 @@ status、延迟和错误类型，但不保存 API key。
 | 大重构长期无法切换 | 永久维护两套代码 | 阶段退出条件、B 禁止依赖 A、一次性切换门禁 |
 | schema 迁移错误 | 真实数据丢失 | 只在副本演练、事务迁移、计数与 checksum、可回滚 backup |
 | 为通用性过度设计 | 复杂度超过个人工具收益 | 模块化单体、SQLite、明确端口，不引入分布式基础设施 |
+| 扩展接口只在纸面成立 | 新功能仍需修改核心 | test-source 模块必须在不修改 runtime 的前提下完成全链路 |
 
 ## 17. 设计结论
 
 本次重构的核心不是把大文件机械拆小，而是让任务、资源、数据库和费用都只有一个明确所有者。
 A 在开发期提供可信基准，B 在隔离环境中完整重建；通过自动化语义对照和故障测试后一次切换，
-最后删除 A。该方式同时满足“完整重构”和“不在开发期间失去可用版本”两个要求。
+最后删除 A。通用资源模型和类型化 registry 让新增网页、API、文件、RSS、Git 或其他来源时
+只增加模块，不修改 scheduler。该方式同时满足“完整重构”“不在开发期间失去可用版本”和
+“后续可持续接入新能力”三个要求。
