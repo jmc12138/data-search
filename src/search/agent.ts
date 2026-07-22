@@ -111,9 +111,16 @@ const SCORE_RATIO = 0.5;
 const MIN_KEEP = 5; // 阈值再严也至少保留前几条，避免空结果
 
 /** 检索（拆子查询 → 混合召回 → 融合 → 去重 → 阈值截断 → 分组），不含 LLM 作答。
- * 召回池放大后由阈值决定最终条数；limit 只是防爆上限，不凑数。 */
-export async function retrieveForSearch(db: DB, question: string, kind: string, limit: number): Promise<RetrieveResult> {
-  const subQueries = await decompose(question);
+ * 召回池放大后由阈值决定最终条数；limit 只是防爆上限，不凑数。
+ * `decompose: false` 跳过 LLM 拆解直接用原问题检索（已有结构化事实时检索只作补充，省一次 LLM）。 */
+export async function retrieveForSearch(
+  db: DB,
+  question: string,
+  kind: string,
+  limit: number,
+  opts: { decompose?: boolean } = {},
+): Promise<RetrieveResult> {
+  const subQueries = opts.decompose === false ? [question] : await decompose(question);
   const perQ = Math.max(80, Math.ceil((limit * 2) / subQueries.length));
   const lists = await Promise.all(subQueries.map((q) => hybridSearch(db, q, kind, perQ)));
   const merged = mergeHits(lists, Math.max(limit * 3, 400));
@@ -139,11 +146,21 @@ export async function answerStream(
 ): Promise<string> {
   if (!hits.length) return '库中没有检索到与该问题相关的条目。可尝试换个说法，或补充数据后重建索引。';
   const user = `用户问题：${question}\n\n检索到的条目：\n${buildContext(hits)}\n\n请作答。`;
+  let wrote = false;
+  const wrap = (t: string): void => {
+    wrote = true;
+    onDelta(t);
+  };
   try {
-    const r = await completeDeepseekStream(MODEL_FLASH, ANSWER_SYSTEM, [{ role: 'user', content: user }], ANSWER_MAX_TOKENS, onDelta);
+    const r = await completeDeepseekStream(MODEL_FLASH, ANSWER_SYSTEM, [{ role: 'user', content: user }], ANSWER_MAX_TOKENS, wrap);
     return r.text.trim();
   } catch {
-    // 流式失败：回退非流式，一次性给出全文。
+    // 流式失败：尚未输出时回退非流式重答；已输出部分内容则只补中断注释，避免重复正文。
+    if (wrote) {
+      const note = '\n（流式中断，以上为部分回答）';
+      onDelta(note);
+      return '';
+    }
     const r = await completeDeepseek(MODEL_FLASH, ANSWER_SYSTEM, [{ role: 'user', content: user }], ANSWER_MAX_TOKENS);
     const text = r.text.trim();
     if (text) onDelta(text);

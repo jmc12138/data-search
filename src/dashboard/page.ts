@@ -53,6 +53,17 @@ export const DASHBOARD_HTML = `<!doctype html>
   .bar-toggle{margin-top:2px;font-size:11px;color:var(--accent);cursor:pointer;user-select:none;width:max-content}
   .bar-toggle:hover{text-decoration:underline}
   .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .charts{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px}
+  .chart-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius,12px);padding:14px 16px 10px}
+  .chart-card .ct{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+  .chart-card .cv{font-weight:700;font-size:18px;color:var(--fg)}
+  .chart-card svg{display:block;width:100%;height:110px}
+  .chart-card .cx{font-size:10px;color:var(--muted);display:flex;justify-content:space-between;margin-top:4px}
+  .runbar{display:flex;gap:18px;flex-wrap:wrap;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius,12px);padding:12px 18px;margin-bottom:14px;font-size:12px;color:var(--muted)}
+  .runbar .rk b{display:block;font-size:17px;color:var(--fg);margin-top:2px}
+  .runbar .live{color:var(--good);font-weight:600}
+  .runbar .live::before{content:'●';margin-right:5px;animation:blink 1.2s infinite}
+  @keyframes blink{50%{opacity:.25}}
   table{width:100%;min-width:max-content;border-collapse:collapse;font-size:12.5px}
   th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:420px}
   th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;position:sticky;top:0;background:var(--panel);cursor:pointer;z-index:1}
@@ -148,7 +159,10 @@ export const DASHBOARD_HTML = `<!doctype html>
 </head>
 <body>
 <header>
-  <h1><span class="dot">◆</span> data-search · SDR 资产发现看板</h1>
+  <div style="display:flex;align-items:center;gap:14px;min-width:0">
+    <h1><span class="dot">◆</span> data-search · SDR 资产发现看板</h1>
+    <span class="pill" id="cost" title="token 费用 = llm_spend 累计(flash/pro 按量计价)；Serper 次数 = 已记账的搜索 API 请求数"></span>
+  </div>
   <div class="meta">
     <span class="pill"><span class="live"></span> 实时 <b id="interval">5s</b></span>
     <span id="db" class="muted"></span>
@@ -206,7 +220,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   <!-- 硬件/设备 -->
   <div class="view" id="view-hardware">
     <div class="card"><div class="section-title" style="margin:0 0 10px">按类别</div><div class="bars" id="hwByCat"></div></div>
-    <p class="note">硬件/设备已升为一等实体（水听器 / 声学 modem / 声呐 / VLF 接收机 / SDR 硬件 等），随爬取自动抽取归类。</p>
+    <p class="note">硬件/设备已升为一等实体（水听器 / 声学 modem / 声呐 / VLF 接收机 / SDR 硬件 等），随爬取自动抽取归类。单击设备行展开 <b>领域感知摘要</b>（该设备在所选领域中的应用），双击弹出详情卡片。</p>
     <div class="toolbar"><input id="q-hw" placeholder="搜索设备名 / vendor（全库）…" oninput="pageFilter('hw',this.value)">
       <select class="sel" id="dom-hw" onchange="pageDomain('hw',this.value)"><option value="all">全部领域</option></select>
       <span class="pager"><button class="pg-btn" id="pg-hw-prev" onclick="pageMove('hw',-1)">‹ 上一页</button><span id="pg-hw"></span><button class="pg-btn" id="pg-hw-next" onclick="pageMove('hw',1)">下一页 ›</button></span>
@@ -250,7 +264,10 @@ export const DASHBOARD_HTML = `<!doctype html>
 
   <!-- 流水线 -->
   <div class="view" id="view-pipeline">
-    <div class="cols">
+    <div class="section-title" style="margin-top:0">本次抓取实时</div>
+    <div class="runbar" id="runbar">加载中…</div>
+    <div class="charts" id="charts"></div>
+    <div class="cols" style="margin-top:14px">
       <div class="card"><div class="section-title" style="margin:0 0 10px">Frontier 来源</div><div class="bars" id="bySource"></div></div>
       <div class="card"><div class="section-title" style="margin:0 0 10px">抽取页面分类 (page_class)</div><div class="bars" id="byClass"></div></div>
     </div>
@@ -347,7 +364,9 @@ function initChat(){
 const jarr=(j)=>{try{const a=JSON.parse(j||'[]');return Array.isArray(a)?a:[]}catch{return[]}};
 // 软件/协议表格分页：一次只加载一页，该页每行的摘要随页返回。
 const ghMap={}, protoMap={}, agMap={};
-const expandedSw=new Set(), expandedPr=new Set(), expandedAg=new Set();
+// 领域感知摘要：随分页返回，按 canonical 缓存该实体在当前选中领域下的摘要。
+const domSw={}, domPr={}, domHw={};
+const expandedSw=new Set(), expandedPr=new Set(), expandedAg=new Set(), expandedHw=new Set();
 const pg={sw:{offset:0,limit:50,total:0,q:'',domain:'all'},pr:{offset:0,limit:50,total:0,q:'',domain:'all'},hw:{offset:0,limit:50,total:0,q:'',domain:'all'}};
 const pgApi={sw:'/api/software/page',pr:'/api/protocol/page',hw:'/api/hardware/page'};
 async function loadPage(id){
@@ -357,17 +376,19 @@ async function loadPage(id){
   p.total=r.total||0;
   const rows=r.rows||[];
   if(id==='sw'){
-    rows.forEach(x=>{ghMap[x.canonical]=x.summary||null;});
+    rows.forEach(x=>{ghMap[x.canonical]=x.summary||null;domSw[x.canonical]=x.domainSummary||null;});
     // 行内字段（仓库/主页/vendor/语言/类别）已由后端合并（摘要优先、实体兜底），与详情卡片同源，前端直接展示。
-    fill('sw',rows.map(x=>{const mk=x.hasSummary?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';
-      return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted tri">▸</span> <b>\${esc(x.canonical)}</b>\${mk}</td><td><span class="badge b-accent">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${esc(x.lang||'')||dash}</td><td>\${link(x.repoUrl)}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td></tr>\`}),8);
+    fill('sw',rows.map(x=>{const mk=x.hasSummary?' <span class="badge b-good" style="font-size:9px">摘要</span>':'';const dm=dsBadge(x.domainSummary);
+      return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted tri">▸</span> <b>\${esc(x.canonical)}</b>\${mk}\${dm}</td><td><span class="badge b-accent">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${esc(x.lang||'')||dash}</td><td>\${link(x.repoUrl)}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td><td>\${num(x.instanceCount)}</td></tr>\`}),8);
     bindRowInteract('sw'); reapplyDetails('sw',expandedSw);
   }else if(id==='pr'){
-    rows.forEach(x=>{protoMap[x.canonical]=x.summary||null;});
-    fill('pr',rows.map(x=>{const s=x.summary;const mk=(s&&s.status==='ok')?'<span class="badge b-good">有摘要</span>':dash;return \`<tr data-canon="\${esc(x.canonical)}"><td><span class="muted tri">▸</span> <b>\${esc(x.canonical)}</b></td><td><span class="badge b-purple">\${esc(x.category||'其他')}</span></td><td>\${num(x.mentionCount)}</td><td>\${mk}</td></tr>\`}),4);
+    rows.forEach(x=>{protoMap[x.canonical]=x.summary||null;domPr[x.canonical]=x.domainSummary||null;});
+    fill('pr',rows.map(x=>{const s=x.summary;const mk=(s&&s.status==='ok')?'<span class="badge b-good">有摘要</span>':dash;const dm=dsBadge(x.domainSummary);return \`<tr data-canon="\${esc(x.canonical)}"><td><span class="muted tri">▸</span> <b>\${esc(x.canonical)}</b>\${dm}</td><td><span class="badge b-purple">\${esc(x.category||'其他')}</span></td><td>\${num(x.mentionCount)}</td><td>\${mk}</td></tr>\`}),4);
     bindRowInteract('pr'); reapplyDetails('pr',expandedPr);
   }else{
-    fill('hw',rows.map(x=>\`<tr><td title="\${esc(x.canonical)}"><b>\${esc(x.canonical)}</b></td><td><span class="badge b-warn">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td></tr>\`),5);
+    rows.forEach(x=>{domHw[x.canonical]=x.domainSummary||null;});
+    fill('hw',rows.map(x=>{const dm=dsBadge(x.domainSummary);return \`<tr data-canon="\${esc(x.canonical)}"><td title="\${esc(x.canonical)}"><span class="muted tri">▸</span> <b>\${esc(x.canonical)}</b>\${dm}</td><td><span class="badge b-warn">\${esc(x.category||'其他')}</span></td><td>\${esc(x.vendor||'')||dash}</td><td>\${link(x.homepage)}</td><td>\${num(x.mentionCount)}</td></tr>\`}),5);
+    bindRowInteract('hw'); reapplyDetails('hw',expandedHw);
   }
   const pages=Math.max(1,Math.ceil(p.total/p.limit)), cur=Math.min(pages,Math.floor(p.offset/p.limit)+1);
   $('#pg-'+id).textContent='第 '+cur+'/'+pages+' 页 · 共 '+num(p.total)+' 条';
@@ -418,12 +439,28 @@ const srcBadge=(s)=>s?'<span class="badge '+(s==='github_readme'||s==='github'?'
 const starBadge=(n)=>(n!=null&&n>0)?'<span class="badge b-warn">★ '+num(n)+'</span>':'';
 const confBadge=(c)=>(c!=null)?'<span class="badge">信心 '+(Math.round(c*100))+'%</span>':'';
 
+// 领域感知摘要：行内小徽标 + 展开块（说明该实体在当前所选领域下的应用）。
+const dsBadge=(ds)=>(ds&&ds.status==='ok'&&ds.summary)?' <span class="badge b-pink" style="font-size:9px">领域摘要</span>':'';
+function domBlockHtml(ds){
+  if(!ds||ds.status!=='ok'||!ds.summary) return '';
+  const srcs=jarr(ds.sources);
+  return '<div class="gh-one"><span class="badge b-pink">'+esc(ds.nameZh||ds.domainId||'领域')+' · 应用</span></div>'+
+    (ds.purpose?'<div class="gh-one"><b>'+esc(ds.purpose)+'</b></div>':'')+
+    '<div class="gh-sum">'+esc(ds.summary)+'</div>'+
+    (srcs.length?'<div class="gh-meta">'+srcs.slice(0,6).map(s=>'<span class="badge">来源:'+esc(s)+'</span>').join('')+'</div>':'');
+}
+// 硬件展开：硬件无通用摘要源，仅展示领域感知摘要。
+function hwDetailHtml(canon){
+  const b=domBlockHtml(domHw[canon]);
+  return b || '<span class="muted">暂无领域摘要 —— 运行领域摘要跑批后生成。</span>';
+}
 // 展开行内容
 function ghDetailHtml(canon){
   const g=ghMap[canon];
-  if(!g||g.status!=='ok'||(!g.summary&&!g.purpose)) return '<span class="muted">暂无摘要 —— 下次爬取到该软件时会自动生成。</span>';
+  const dsb=domBlockHtml(domSw[canon]);
+  if(!g||g.status!=='ok'||(!g.summary&&!g.purpose)) return dsb || '<span class="muted">暂无摘要 —— 下次爬取到该软件时会自动生成。</span>';
   const protos=jarr(g.protocols), ports=jarr(g.defaultPorts), deploy=jarr(g.deployment), tech=jarr(g.techStack), hw=jarr(g.hardware);
-  let h='';
+  let h=dsb;
   if(g.purpose) h+='<div class="gh-one"><b>'+esc(g.purpose)+'</b></div>';
   if(g.summary) h+='<div class="gh-sum">'+esc(g.summary)+'</div>';
   h+='<div class="gh-meta">'+
@@ -445,9 +482,10 @@ function ghDetailHtml(canon){
 }
 function protoDetailHtml(canon){
   const p=protoMap[canon];
-  if(!p||p.status!=='ok'||!p.summary) return '<span class="muted">暂无摘要 —— 下次爬取到该协议时会自动生成。</span>';
+  const dsb=domBlockHtml(domPr[canon]);
+  if(!p||p.status!=='ok'||!p.summary) return dsb || '<span class="muted">暂无摘要 —— 下次爬取到该协议时会自动生成。</span>';
   const bands=jarr(p.bands), uses=jarr(p.uses), sw=jarr(p.relatedSoftware);
-  return '<div class="gh-sum">'+esc(p.summary)+'</div><div class="gh-meta">'+
+  return dsb+'<div class="gh-sum">'+esc(p.summary)+'</div><div class="gh-meta">'+
     (p.category?'<span class="badge b-purple">'+esc(p.category)+'</span>':'')+
     bands.map(b=>'<span class="badge b-accent">'+esc(b)+'</span>').join('')+
     uses.map(u=>'<span class="badge">'+esc(u)+'</span>').join('')+
@@ -466,10 +504,12 @@ function agDetailHtml(u){
     (a.url?' '+link(a.url,'站点'):'')+'</div>';
   return h;
 }
-const detailMaps={sw:ghMap,pr:protoMap,ag:agMap};
-const detailFetch={sw:fetchGh,pr:fetchProto,ag:fetchAgg};
-const detailHtml={sw:ghDetailHtml,pr:protoDetailHtml,ag:agDetailHtml};
-const expandedSets={sw:expandedSw,pr:expandedPr,ag:expandedAg};
+// 硬件领域摘要随分页内联返回并缓存到 domHw，无需再请求；fetch 直接兑现缓存值。
+const fetchHw=async(canon)=>domHw[canon];
+const detailMaps={sw:ghMap,pr:protoMap,ag:agMap,hw:domHw};
+const detailFetch={sw:fetchGh,pr:fetchProto,ag:fetchAgg,hw:fetchHw};
+const detailHtml={sw:ghDetailHtml,pr:protoDetailHtml,ag:agDetailHtml,hw:hwDetailHtml};
+const expandedSets={sw:expandedSw,pr:expandedPr,ag:expandedAg,hw:expandedHw};
 // 详情卡片（双击）
 async function openCard(tableId,canon){
   $('#modal-body').innerHTML='<h3>'+esc(canon)+'</h3><div class="muted">加载中…</div>';
@@ -504,6 +544,9 @@ async function openCard(tableId,canon){
       '<span class="kk">覆盖</span><span>'+(esc(cov.join('、'))||dash)+'</span>'+
       '<span class="kk">URL</span><span>'+(a.url?link(a.url):dash)+'</span></div>'+
       '<div class="msum">'+(esc(a.purpose||'')?('<b>'+esc(a.purpose)+'</b><br>'):'')+esc(a.summary||'暂无摘要')+'</div>';
+  }else if(tableId==='hw'){
+    const ds=domHw[canon];
+    html='<h3>'+esc(canon)+'</h3>'+(domBlockHtml(ds)||'<div class="msum muted">暂无领域摘要 —— 运行领域摘要跑批后生成。</div>');
   }else{
     const p=(await fetchProto(canon))||{};
     const bands=jarr(p.bands), uses=jarr(p.uses), sw=jarr(p.relatedSoftware);
@@ -569,7 +612,9 @@ async function tick(){
   catch(e){ $('#ts').textContent='连接失败，重试中…'; return; }
   $('#ts').textContent='更新于 '+time(s.generatedAt);
   if(s.db)$('#db').textContent=s.db;
-  const f=s.frontier,p=s.pages,sw=s.software,pr=s.protocols,as=s.assets,ag=s.aggregators,ex=s.extraction;
+  const c=s.costs||{llmUsd:0,tokensIn:0,tokensOut:0,serperCalls:0};
+  $('#cost').innerHTML='token 费用 <b>$'+c.llmUsd.toFixed(2)+'</b>\u2002·\u2002Serper 调用 <b>'+num(c.serperCalls)+'</b> 次';
+  const f=s.frontier,p=s.pages,sw=s.software,pr=s.protocols,as=s.assets,ag=s.aggregators,ex=s.extraction,kw=s.keywords||{total:0,done:0,pending:0,skipped:0};
 
   $('#kpis').innerHTML=[
     kpi('软件/代码',num(sw.total),'accent',\`带仓库 \${num(sw.withRepo)} · 待复核 \${num(sw.needsReview)}\`),
@@ -578,8 +623,7 @@ async function tick(){
     kpi('聚合站',num(ag.total),'pink',ag.byType.map(x=>x.aggType).slice(0,3).join(' / ')||'-'),
     kpi('已抽取页',num(ex.total),'',\`相关 \${num(ex.relevantAbove)} · 低相关 \${num(ex.relevantBelow)}\`),
     kpi('已抓页面',num(p.total),'',\`Keep \${num(p.keep)} · 待抽 \${num(p.extractionBacklog)}\`),
-    kpi('Frontier 待抓',num(f.queued),f.queued?'warn':'',\`抓取中 \${num(f.fetching)} · 完成 \${num(f.done)}\`),
-    kpi('抽取“在线”标记',num(as.online),'warn','模型抽取值·非探活'),
+    kpi('检索词已搜（含自动扩展）',num(kw.done),'accent',\`待搜 \${num(kw.pending)} · 翻满10页 \${num(kw.fullyPaged||0)} · 累计 \${num(kw.total)}\`),
   ].join('');
 
   const hw=s.hardware||{total:0,byCategory:[]};
@@ -626,8 +670,68 @@ async function tick(){
   bars($('#byClass'),ex.byClass,(r)=>r.pageClass,6);
   fill('runs',s.runs.map(x=>\`<tr><td class="muted">\${time(x.startedAt)}</td><td>\${esc(x.mode)}</td><td>\${num(x.fetched)}</td><td>\${num(x.ok)}</td><td>\${num(x.keep)}</td><td>\${pct(x.harvestRate)}</td><td>\${num(x.asset)}</td><td>\${num(x.discovery)}</td><td>\${num(x.enqueued)}</td><td>\${num(x.blocked)}</td><td class="muted">\${dur(x.durationMs)}</td></tr>\`),11);
 }
-tick(); loadPage('sw'); loadPage('pr'); loadPage('hw');
+let chartUid=0;
+function chartSvg(title,pts,fmt,color,total){
+  const w=360,h=110,pad=4;
+  const vals=pts.map(p=>p.v), max=Math.max(1e-9,...vals), last=vals[vals.length-1]||0;
+  const sx=(i)=>pad+(w-2*pad)*i/Math.max(1,pts.length-1);
+  const sy=(v)=>h-pad-(h-2*pad)*v/max;
+  const line=pts.map((p,i)=>(i?'L':'M')+sx(i).toFixed(1)+' '+sy(p.v).toFixed(1)).join(' ');
+  const area=line+' L'+sx(pts.length-1).toFixed(1)+' '+(h-pad)+' L'+sx(0).toFixed(1)+' '+(h-pad)+' Z';
+  const gid='cg'+(chartUid++);
+  const hhmm=(t)=>{const d=new Date(t);return isNaN(d)?'':d.toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'})};
+  const grid=[0.25,0.5,0.75].map(f=>'<line x1="'+pad+'" x2="'+(w-pad)+'" y1="'+(pad+(h-2*pad)*f).toFixed(1)+'" y2="'+(pad+(h-2*pad)*f).toFixed(1)+'" stroke="rgba(255,255,255,.05)" stroke-width="1"/>').join('');
+  const dot=pts.length?'<circle cx="'+sx(pts.length-1).toFixed(1)+'" cy="'+sy(last).toFixed(1)+'" r="3" fill="'+color+'"/>':'';
+  return '<div class="chart-card"><div class="ct"><span>'+esc(title)+' <span class="muted">· 本次共 '+fmt(total)+'</span></span><span class="cv" style="color:'+color+'">'+fmt(last)+'</span></div>'
+    +'<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none">'
+    +'<defs><linearGradient id="'+gid+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="'+color+'" stop-opacity=".35"/><stop offset="100%" stop-color="'+color+'" stop-opacity="0"/></linearGradient></defs>'
+    +grid
+    +'<path d="'+area+'" fill="url(#'+gid+')"/>'
+    +'<path d="'+line+'" fill="none" stroke="'+color+'" stroke-width="2" stroke-linejoin="round"/>'
+    +dot
+    +'</svg><div class="cx"><span>'+hhmm(pts[0]&&pts[0].t)+'</span><span>峰值 '+fmt(max)+' / 桶</span><span>'+hhmm(pts[pts.length-1]&&pts[pts.length-1].t)+'</span></div></div>';
+}
+async function loadCharts(){
+  try{
+    const r=await fetch('/api/timeseries?mode=run').then(x=>x.json());
+    const P=r.points||[], T=r.totals||{};
+    if(!r.runStartedAt||!P.length){$('#runbar').innerHTML='<span class="muted">暂无运行记录 —— 启动 pipeline 后这里显示本次抓取实时数据。</span>';$('#charts').innerHTML='';return}
+    const st=new Date(r.runStartedAt), mins=Math.max(0,(Date.now()-st.getTime())/60000);
+    const durTxt=mins<60?mins.toFixed(0)+' 分钟':(mins/60).toFixed(1)+' 小时';
+    const active=(P[P.length-1].pages+P[P.length-1].candidates+(P.length>1?P[P.length-2].pages+P[P.length-2].candidates:0))>0;
+    $('#runbar').innerHTML=
+      '<span class="'+(active?'live':'muted')+'">'+(active?'运行中':'无近期活动')+'</span>'
+      +'<span class="rk">启动于<b>'+st.toLocaleTimeString('zh-CN',{hour12:false})+'</b></span>'
+      +'<span class="rk">已运行<b>'+durTxt+'</b></span>'
+      +'<span class="rk">已抓页面<b>'+num(T.pages)+'</b></span>'
+      +'<span class="rk">Keep<b>'+num(T.keep)+'</b></span>'
+      +'<span class="rk">已抽取<b>'+num(T.extractions)+'</b></span>'
+      +'<span class="rk">实体<b>'+num(T.entities)+'</b></span>'
+      +'<span class="rk">新候选<b>'+num(T.candidates)+'</b></span>'
+      +'<span class="rk">本次花费<b>$'+Number(T.llmUsd||0).toFixed(2)+'</b></span>'
+      +'<span class="rk">Serper<b>'+num(T.serperCalls)+'</b></span>'
+      +'<span class="rk">Frontier 待抓<b>'+num((P[P.length-1].frontierQueued)||0)+'</b></span>'
+      +'<span class="muted" style="margin-left:auto">每 '+r.bucketMinutes+' 分钟一桶 · 30s 刷新</span>';
+    const cnt=(v)=>num(Math.round(v)), usd=(v)=>'$'+Number(v).toFixed(3);
+    const defs=[
+      ['抓取页面',(p)=>p.pages,cnt,'#5e9dff'],
+      ['Keep 页面',(p)=>p.keep,cnt,'#3fd08a'],
+      ['抽取完成',(p)=>p.extractions,cnt,'#b18cff'],
+      ['实体新建/更新',(p)=>p.entities,cnt,'#f5b545'],
+      ['新候选 URL',(p)=>p.candidates,cnt,'#4dd0e1'],
+      ['LLM 花费',(p)=>p.llmUsd,usd,'#ff6b6b'],
+      ['Serper 调用',(p)=>p.serperCalls,cnt,'#ff8fd0'],
+    ];
+    chartUid=0;
+    let html=defs.map(([t,f,fm,c])=>chartSvg(t,P.map(x=>({t:x.t,v:f(x)||0})),fm,c,P.reduce((a,x)=>a+(f(x)||0),0))).join('');
+    // frontier 待抓是存量曲线，标题显当前值而非累计
+    html+=chartSvg('Frontier 待抓队列',P.map(x=>({t:x.t,v:x.frontierQueued||0})),cnt,'#9aa7ff',(P[P.length-1].frontierQueued)||0).replace('· 本次共','· 当前');
+    $('#charts').innerHTML=html;
+  }catch(e){/* 下个周期重试 */}
+}
+tick(); loadPage('sw'); loadPage('pr'); loadPage('hw'); loadCharts();
 setInterval(tick, 5000);
+setInterval(loadCharts, 30000);
 </script>
 </body>
 </html>`;

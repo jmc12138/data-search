@@ -350,8 +350,9 @@ export async function runFocusCrawl(args: FocusCrawlArgs): Promise<CrawlMetrics>
   // 上一轮异常退出可能留下永久 fetching 的孤儿行，启动时重置回 queued 续跑。
   const stale = frontier.resetStaleFetching();
   if (stale > 0) console.log(pc.yellow(`  ↻ 重置上轮遗留的 ${stale} 条 fetching 行回 queued`));
-  const ledger = args.budgetUsd > 0 ? new BudgetLedger(db, args.budgetUsd) : null;
-  ledger?.install();
+  // 不管有没有预算上限都装账本：花费/Serper 次数始终落库（<=0 仅表示不限额）。
+  const ledger = new BudgetLedger(db, args.budgetUsd);
+  ledger.install();
   const labels = new LabelRepository(db);
   const metricsStore = new MetricsStore(db);
   const classifier = args.classify ? makeClassifier(args.provider) : null;

@@ -1,6 +1,5 @@
 import {
   labelModel,
-  usageBucketFor,
   parseJsonLoose,
   addUsage,
   MODEL_QWEN,
@@ -40,7 +39,7 @@ export function llmClassifier(provider: Exclude<LabelProvider, 'qwen4b'>): Class
     provider,
     model: lm.model,
     async classify(page, links) {
-      const { text, usage } = await lm.complete(
+      const { text } = await lm.complete(
         CLASSIFICATION_SYSTEM_PROMPT,
         [
           ...fewShot(),
@@ -48,7 +47,6 @@ export function llmClassifier(provider: Exclude<LabelProvider, 'qwen4b'>): Class
         ],
         lm.maxTokens,
       );
-      addUsage(usageBucketFor(provider), usage);
       if (!text.trim()) return null;
       const parsed = parseModelLabelOutput(
         normalizeModelLabelOutput(parseJsonLoose(stripFences(text))),

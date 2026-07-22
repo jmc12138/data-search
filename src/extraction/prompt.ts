@@ -40,7 +40,10 @@ export const EXTRACTION_SYSTEM_PROMPT = `你是一个面向「信号情报/资�
 ④ aggregator（对象或 null）——若本页是**列出大量实例的聚合站**（接收机列表/地图/目录/论坛汇总）:
   {agg_type(receiver_list|map|directory|forum), lists_software(它聚合哪些软件的实例，数组),
    listed_endpoints(从本页直接看到的实例地址数组), listed_count(条目数), evidence}
-  否则为 null。
+  **重要**：当 agg_type 为 receiver_list 或 map 时，listed_endpoints **必须尽量填全**——把页面/列表/地图里
+  能看到的每个实例可访问地址（形如 http://host:port 或 https://host/path）都收进数组，不要只给个位数示例、
+  更不要留空数组。这是聚合站→具体实例关联的唯一精确来源；地址不完整会导致「本站收录了哪些设备/能否访问」答不准。
+  listed_count 应反映页面声明的真实条目总数（即使正文只显示了其中一部分地址）。否则为 null。
 
 - related_urls: 值得追踪的相关链接 [{url, why}]（官网/实例列表/下载页/相关目录/代码仓库）。
 - keywords: 关键词数组。

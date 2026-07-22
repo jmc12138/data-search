@@ -6,7 +6,7 @@ import { applySchema } from './storage/schema.js';
 import { isMainModule } from './main-module.js';
 import { reexecWithProxychainsIfNeeded } from './proxychains.js';
 import { runWatchLoop } from './worker-loop.js';
-import { SerperSearch } from './retriever/serper-search.js';
+import { createRetriever } from './retriever/factory.js';
 import type { Retriever } from './retriever/base.js';
 import { KeywordStore, type KeywordRow } from './discovery/keyword-store.js';
 import { CandidateStore, type CandidateInput } from './discovery/candidate-store.js';
@@ -39,11 +39,12 @@ export async function searchBatch(
   let added = 0;
   for (const k of rows) {
     let hits;
+    let pagesFetched = 0;
     try {
-      hits = await searcher.search(k.keyword, { pages });
+      hits = await searcher.search(k.keyword, { pages, onPagesFetched: (p) => (pagesFetched = p) });
     } catch (e) {
       console.error(pc.red(`  ✗ 搜索「${k.keyword}」失败: ${(e as Error).message}`));
-      keywords.mark(k.keyword_norm, 'skipped', 0);
+      keywords.mark(k.keyword_norm, 'skipped', 0, pagesFetched);
       continue;
     }
     const cands: CandidateInput[] = hits
@@ -51,15 +52,15 @@ export async function searchBatch(
       .map((h) => ({ url: h.url, kind: 'search' as const, origin: k.keyword_norm }));
     const n = candidates.add(cands);
     added += n;
-    keywords.mark(k.keyword_norm, 'done', hits.length);
-    console.log(pc.dim(`  ✓ 「${k.keyword}」→ ${hits.length} 命中 / +${n} 新候选`));
+    keywords.mark(k.keyword_norm, 'done', hits.length, pagesFetched);
+    console.log(pc.dim(`  ✓ 「${k.keyword}」→ ${hits.length} 命中 / ${pagesFetched} 页 / +${n} 新候选`));
   }
   return { keywords: rows.length, candidates: added };
 }
 
 export async function runSearchExpand(
   args: SearchExpandArgs,
-  searcher: Retriever = new SerperSearch(),
+  searcher: Retriever = createRetriever(),
 ): Promise<SearchExpandResult> {
   const db = new Database(args.db);
   applySchema(db);

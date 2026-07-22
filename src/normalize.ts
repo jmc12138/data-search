@@ -48,3 +48,11 @@ export function domainOf(url: string): string {
     return '';
   }
 }
+
+/** 公共后缀被误当域名的脏数据（如 ne.jp）：不应作为独立站点节点参与匹配/建边。 */
+const GENERIC_SLD = new Set(['co', 'ne', 'or', 'ac', 'go', 'gr', 'com', 'org', 'net', 'gov', 'edu', 'mil']);
+export function isPublicSuffixLike(domain: string): boolean {
+  const parts = domain.split('.');
+  if (parts.length <= 1) return true;
+  return parts.length === 2 && GENERIC_SLD.has(parts[0]) && parts[1].length <= 3;
+}

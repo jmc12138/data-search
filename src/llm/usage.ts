@@ -23,6 +23,19 @@ export function setSpendSink(sink: SpendSink | null): void {
   spendSink = sink;
 }
 
+type SerperSink = () => void;
+let serperSink: SerperSink | null = null;
+
+/** 注册 Serper 调用计数回调（如账本落库）；null 取消。 */
+export function setSerperSink(sink: SerperSink | null): void {
+  serperSink = sink;
+}
+
+/** 每成功一次 Serper API 请求（消耗 1 credit）记一次。 */
+export function noteSerperCall(): void {
+  serperSink?.();
+}
+
 export interface TokenStats {
   flashIn: number;
   flashOut: number;

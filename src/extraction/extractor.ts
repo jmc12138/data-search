@@ -1,4 +1,4 @@
-import { completeDeepseek, MODEL_FLASH, parseJsonLoose, addUsage } from '../llm.js';
+import { completeDeepseek, MODEL_FLASH, parseJsonLoose } from '../llm.js';
 import { stripFences } from '../classification/prompt.js';
 import { EXTRACTION_SYSTEM_PROMPT, buildExtractionUserContent } from './prompt.js';
 import { parseExtraction, type PageExtraction } from './schema.js';
@@ -28,7 +28,6 @@ export function flashExtractor(): Extractor {
         [{ role: 'user', content: buildExtractionUserContent(page.domain ?? '', page.title ?? '', text) }],
         8192,
       );
-      addUsage('flash', res.usage);
       if (!res.text.trim()) return null;
       return parseExtraction(parseJsonLoose(stripFences(res.text)));
     },

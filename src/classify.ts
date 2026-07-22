@@ -5,7 +5,6 @@ import {
   isLabelProvider,
   CONSENSUS_PROVIDER_NAMES,
   labelModel,
-  usageBucketFor,
   parseJsonLoose,
   addUsage,
   tokenSnapshot,
@@ -53,12 +52,11 @@ interface Classified {
 }
 
 async function classifyOne(row: ClassificationPage, text: string | null, lm: LabelModel, links?: LinkInfo): Promise<Classified | null> {
-  const { text: raw, usage } = await lm.complete(
+  const { text: raw } = await lm.complete(
     CLASSIFICATION_SYSTEM_PROMPT,
     [...fewShot(), { role: 'user', content: buildUserContent(row.domain ?? '', row.title ?? '', text ?? '', links) }],
     lm.maxTokens,
   );
-  addUsage(usageBucketFor(lm.provider), usage);
   if (!raw.trim()) return null;
   const parsed = parseModelLabelOutput(
     normalizeModelLabelOutput(parseJsonLoose(stripFences(raw))),

@@ -9,13 +9,15 @@ import { completeDeepseek, completeDeepseekStream, MODEL_FLASH, parseJsonLoose }
 import { stripFences } from '../classification/prompt.js';
 import type { ChatMsg } from '../llm/transport.js';
 import { retrieveForSearch } from './agent.js';
+import { aggregatorDrilldown } from './graph.js';
 import type { SearchHit } from './store.js';
 import { settings } from '../config.js';
 
 type DB = InstanceType<typeof Database>;
 
 export const CHAT_MODEL_ID = 'datasearch-rag';
-const RETRIEVE_LIMIT = 40; // 命中上限；实际条数由相关度阈值截断（见 retrieveForSearch）
+const RETRIEVE_LIMIT = 1000; // 防爆上限；实际条数由相关度阈值截断（见 retrieveForSearch），不再固定 40
+const CONTEXT_HITS = 40; // 注入作答 LLM 的条目上限（控 token）；命中总数不受此限，仍全量计入 footer/下载
 const HISTORY_TURNS = 12; // 传给作答 LLM 的最近历史条数（user+assistant 合计）
 const ANSWER_MAX_TOKENS = 2048;
 
@@ -26,6 +28,7 @@ const CHAT_ANSWER_SYSTEM = `你是 SDR/无线电/水声频谱资产知识库的�
 - 用简洁中文，先给结论再列要点；条目均为库中提炼的结构化数据（软件/协议/硬件/资产/聚合站）。
 - 引用具体条目时用 [编号] 标注（对应条目前的序号）。
 - 涉及资产/在线状态时提醒"为模型抽取值、非主动探活"。
+- 若上下文含"结构化事实（来自关系图）"，优先采用其中的数量/频段/权限等确切数据，不要笼统说"库中信息有限"。
 - 支持多轮追问：结合对话历史理解指代（如"它""这个协议"）。`;
 
 interface OaiMessage {
@@ -94,17 +97,30 @@ function sourcesFooter(hits: SearchHit[], query: string): string {
   if (!hits.length) return '';
   const lines = hits.slice(0, 10).map((h, i) => `[${i + 1}] ${h.kind} · ${h.title}${h.url ? ' — ' + h.url : ''}`);
   const base = settings.PUBLIC_BASE_URL || 'http://localhost:8888';
-  const dl = `${base}/api/search/export?kind=all&limit=200&q=${encodeURIComponent(query)}`;
+  const dl = `${base}/api/search/export?kind=all&limit=1000&q=${encodeURIComponent(query)}`;
   return `\n\n---\n检索来源（前 ${lines.length} 条 / 共 ${hits.length} 条命中）：\n${lines.join('\n')}\n[⬇ 下载命中条目全字段 JSON](${dl})`;
 }
 
-function sseChunk(id: string, model: string, delta: Record<string, unknown>, finish: string | null): string {
+interface OaiUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+function toOaiUsage(u: { prompt_tokens?: number; completion_tokens?: number } | null): OaiUsage {
+  const pin = u?.prompt_tokens ?? 0;
+  const pout = u?.completion_tokens ?? 0;
+  return { prompt_tokens: pin, completion_tokens: pout, total_tokens: pin + pout };
+}
+
+function sseChunk(id: string, model: string, delta: Record<string, unknown>, finish: string | null, usage?: OaiUsage): string {
   return `data: ${JSON.stringify({
     id,
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
     model,
     choices: [{ index: 0, delta, finish_reason: finish }],
+    ...(usage ? { usage } : {}),
   })}\n\n`;
 }
 
@@ -146,8 +162,12 @@ export async function handleChatCompletions(db: DB, res: ServerResponse, body: s
 
   try {
     const standalone = await condenseQuestion(history, question);
-    const { hits, subQueries } = await retrieveForSearch(db, standalone, 'all', RETRIEVE_LIMIT);
-    const context = hits.length ? buildContext(hits) : '（本次检索没有命中任何条目）';
+    // 点名某聚合站时，沿关系图下钻其聚合的软件/设备/频段/权限，作为结构化事实置顶注入；
+    // 图事实已覆盖主体答案时检索只作补充，跳过 LLM 拆解（省一次调用、降延迟、减少无关条目混入）。
+    const drill = aggregatorDrilldown(db, standalone) ?? aggregatorDrilldown(db, question);
+    const { hits, subQueries } = await retrieveForSearch(db, standalone, 'all', RETRIEVE_LIMIT, { decompose: !drill });
+    const retrieved = hits.length ? buildContext(hits.slice(0, CONTEXT_HITS)) : '（本次检索没有命中任何条目）';
+    const context = drill ? `${drill}\n\n${retrieved}` : retrieved;
     const footer = sourcesFooter(hits, standalone) + (subQueries.length > 1 ? `\n检索子查询：${subQueries.join(' / ')}` : '');
 
     if (stream) {
@@ -163,22 +183,37 @@ export async function handleChatCompletions(db: DB, res: ServerResponse, body: s
         wrote = true;
         res.write(sseChunk(id, model, { content: t }, null));
       };
+      let usage: { prompt_tokens?: number; completion_tokens?: number } | null = null;
       try {
-        await completeDeepseekStream(MODEL_FLASH, CHAT_ANSWER_SYSTEM, answerMessages(context), ANSWER_MAX_TOKENS, onDelta);
-      } catch (e) {
-        if (!wrote) onDelta(`（生成回答失败：${(e as Error).message}）以下为检索到的相关条目。`);
+        const r = await completeDeepseekStream(MODEL_FLASH, CHAT_ANSWER_SYSTEM, answerMessages(context), ANSWER_MAX_TOKENS, onDelta);
+        usage = r.usage;
+      } catch {
+        // 流式失败：尚未输出时回退非流式重答；已输出部分内容则只补中断注释，避免重复正文。
+        if (wrote) {
+          res.write(sseChunk(id, model, { content: '\n（流式中断，以上为部分回答）' }, null));
+        } else {
+          try {
+            const r = await completeDeepseek(MODEL_FLASH, CHAT_ANSWER_SYSTEM, answerMessages(context), ANSWER_MAX_TOKENS);
+            usage = r.usage;
+            onDelta(r.text.trim());
+          } catch (e2) {
+            onDelta(`（生成回答失败：${(e2 as Error).message}）以下为检索到的相关条目。`);
+          }
+        }
       }
       if (footer) res.write(sseChunk(id, model, { content: footer }, null));
-      res.write(sseChunk(id, model, {}, 'stop'));
+      res.write(sseChunk(id, model, {}, 'stop', toOaiUsage(usage)));
       res.write('data: [DONE]\n\n');
       res.end();
       return;
     }
 
     let answer = '';
+    let usage: { prompt_tokens?: number; completion_tokens?: number } | null = null;
     try {
       const r = await completeDeepseek(MODEL_FLASH, CHAT_ANSWER_SYSTEM, answerMessages(context), ANSWER_MAX_TOKENS);
       answer = r.text.trim();
+      usage = r.usage;
     } catch (e) {
       answer = `（生成回答失败：${(e as Error).message}）以下为检索到的相关条目。`;
     }
@@ -189,7 +224,7 @@ export async function handleChatCompletions(db: DB, res: ServerResponse, body: s
       created: Math.floor(Date.now() / 1000),
       model,
       choices: [{ index: 0, message: { role: 'assistant', content: answer + footer }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      usage: toOaiUsage(usage),
     }));
   } catch (e) {
     if (!res.headersSent) {

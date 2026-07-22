@@ -109,8 +109,17 @@ export interface AggregatorRow {
   hasSummary: number;
 }
 
+export interface CostSummary {
+  llmUsd: number;
+  llmCalls: number;
+  tokensIn: number;
+  tokensOut: number;
+  serperCalls: number;
+}
+
 export interface DashboardSnapshot {
   generatedAt: string;
+  costs: CostSummary;
   frontier: FrontierStats;
   frontierBySource: Array<{ source: FrontierSource; count: number }>;
   pages: PageTotals;
@@ -127,6 +136,63 @@ export interface DashboardSnapshot {
   assetList: AssetRow[];
   aggregatorList: AggregatorRow[];
   runs: CrawlRunRecord[];
+  keywords: KeywordStats;
+}
+
+export interface KeywordStats {
+  total: number; // 库内累计关键词/种子（全历史，去重后）
+  done: number; // 已搜完
+  pending: number; // 待搜
+  skipped: number; // 判重/过滤跳过
+  pagesFetched: number; // 已搜词累计翻页数
+  maxPages: number; // 单词最多翻过的页数
+  fullyPaged: number; // 翻满 10 页的词数
+}
+
+function keywordStats(db: DB): KeywordStats {
+  const has = db.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name='search_keywords'").get() as { c: number };
+  if (!has.c) return { total: 0, done: 0, pending: 0, skipped: 0, pagesFetched: 0, maxPages: 0, fullyPaged: 0 };
+  const cols = (db.prepare('PRAGMA table_info(search_keywords)').all() as Array<{ name: string }>).map((r) => r.name);
+  const hasPages = cols.includes('pages_fetched');
+  const byStatus = db.prepare('SELECT status, COUNT(*) c FROM search_keywords GROUP BY status').all() as Array<{ status: string; c: number }>;
+  const pick = (s: string): number => byStatus.find((r) => r.status === s)?.c ?? 0;
+  const total = byStatus.reduce((a, r) => a + r.c, 0);
+  let pagesFetched = 0;
+  let maxPages = 0;
+  let fullyPaged = 0;
+  if (hasPages) {
+    const p = db.prepare('SELECT COALESCE(SUM(pages_fetched),0) psum, COALESCE(MAX(pages_fetched),0) mx, SUM(CASE WHEN pages_fetched>=10 THEN 1 ELSE 0 END) fp FROM search_keywords').get() as {
+      psum: number;
+      mx: number;
+      fp: number;
+    };
+    pagesFetched = p.psum;
+    maxPages = p.mx;
+    fullyPaged = p.fp;
+  }
+  return { total, done: pick('done'), pending: pick('pending'), skipped: pick('skipped'), pagesFetched, maxPages, fullyPaged };
+}
+
+function costSummary(db: DB): CostSummary {
+  const hasSpend = db
+    .prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name='llm_spend'")
+    .get() as { c: number };
+  if (!hasSpend.c) return { llmUsd: 0, llmCalls: 0, tokensIn: 0, tokensOut: 0, serperCalls: 0 };
+  // kind 列区分来源：'serper'=检索计数、'agent'=agentic 花费、'llm'/NULL=按量 LLM 计费。
+  // 旧库 kind 可能为 NULL（未迁移），用 bucket 兜底判定，保证向后兼容。
+  const isSerper = "(kind = 'serper' OR (kind IS NULL AND bucket = 'serper'))";
+  const llm = db
+    .prepare(
+      `SELECT COALESCE(SUM(cost_usd),0) usd, COUNT(*) calls,
+              COALESCE(SUM(tokens_in),0) tin, COALESCE(SUM(tokens_out),0) tout
+         FROM llm_spend WHERE NOT ${isSerper}`,
+    )
+    .get() as { usd: number; calls: number; tin: number; tout: number };
+  // serper 行的 tokens_in 记调用次数（回填的历史估算行可一行记多次）
+  const serper = db
+    .prepare(`SELECT COALESCE(SUM(tokens_in),0) c FROM llm_spend WHERE ${isSerper}`)
+    .get() as { c: number };
+  return { llmUsd: llm.usd, llmCalls: llm.calls, tokensIn: llm.tin, tokensOut: llm.tout, serperCalls: serper.c };
 }
 
 function frontierBySource(db: DB): Array<{ source: FrontierSource; count: number }> {
@@ -242,11 +308,16 @@ function softwareList(db: DB, limit: number): SoftwareRow[] {
   return (lim ? stmt.all(limit) : stmt.all()) as SoftwareRow[];
 }
 
-/** 实体属于某领域的过滤子句（EXISTS entity_domains），要求外层 entities 别名为 e。 */
-function domainFilterClause(domain: string | undefined): { clause: string; param: string | null } {
+/** 实体属于某领域的过滤子句（EXISTS entity_domains），要求外层 entities 别名为 e。
+ *  选中一级大类时连同其子类一并命中（ed.domain_id = 大类 或 其 parent_id=大类 的子类）。 */
+function domainFilterClause(domain: string | undefined): { clause: string; params: string[] } {
   const d = (domain ?? '').trim();
-  if (!d || d === 'all') return { clause: '', param: null };
-  return { clause: ` AND EXISTS(SELECT 1 FROM entity_domains ed WHERE ed.entity_id=e.entity_id AND ed.domain_id=?)`, param: d };
+  if (!d || d === 'all') return { clause: '', params: [] };
+  return {
+    clause: ` AND EXISTS(SELECT 1 FROM entity_domains ed WHERE ed.entity_id=e.entity_id
+              AND (ed.domain_id=? OR ed.domain_id IN (SELECT domain_id FROM domains WHERE parent_id=?)))`,
+    params: [d, d],
+  };
 }
 
 /** 软件列表分页（看板表格每次只加载一页），支持名称/vendor + 领域过滤。 */
@@ -256,7 +327,7 @@ export function softwarePage(db: DB, opts: { offset: number; limit: number; q?: 
   let where = q ? `e.kind='software' AND (e.canonical LIKE ? OR e.vendor_or_org LIKE ?)` : `e.kind='software'`;
   where += dom.clause;
   const params: Array<string | number> = q ? [`%${q}%`, `%${q}%`] : [];
-  if (dom.param) params.push(dom.param);
+  params.push(...dom.params);
   const total = (
     db.prepare(`SELECT COUNT(*) c FROM entities e WHERE ${where}`).get(...params) as { c: number }
   ).c;
@@ -296,7 +367,7 @@ export function protocolPage(db: DB, opts: { offset: number; limit: number; q?: 
   let where = q ? `e.kind='protocol' AND e.canonical LIKE ?` : `e.kind='protocol'`;
   where += dom.clause;
   const params: Array<string | number> = q ? [`%${q}%`] : [];
-  if (dom.param) params.push(dom.param);
+  params.push(...dom.params);
   const total = (db.prepare(`SELECT COUNT(*) c FROM entities e WHERE ${where}`).get(...params) as { c: number }).c;
   const rows = db
     .prepare(
@@ -335,7 +406,7 @@ export function hardwarePage(db: DB, opts: { offset: number; limit: number; q?: 
   let where = q ? `e.kind='hardware' AND (e.canonical LIKE ? OR e.vendor_or_org LIKE ?)` : `e.kind='hardware'`;
   where += dom.clause;
   const params: Array<string | number> = q ? [`%${q}%`, `%${q}%`] : [];
-  if (dom.param) params.push(dom.param);
+  params.push(...dom.params);
   const total = (db.prepare(`SELECT COUNT(*) c FROM entities e WHERE ${where}`).get(...params) as { c: number }).c;
   const rows = db
     .prepare(
@@ -366,10 +437,10 @@ function domainFacet(db: DB): DomainFacetRow[] {
     .all() as DomainFacetRow[];
 }
 
-/** 领域下拉选项（前端筛选用）。 */
+/** 领域下拉选项（前端筛选用）：只列一级大类（parent_id IS NULL），选中时含其子类。 */
 export function domainOptions(db: DB): Array<{ domainId: string; nameZh: string }> {
   if (!tableExists(db, 'domains')) return [];
-  return db.prepare('SELECT domain_id AS domainId, name_zh AS nameZh FROM domains ORDER BY parent_id IS NOT NULL, domain_id').all() as Array<{
+  return db.prepare('SELECT domain_id AS domainId, name_zh AS nameZh FROM domains WHERE parent_id IS NULL ORDER BY domain_id').all() as Array<{
     domainId: string;
     nameZh: string;
   }>;
@@ -473,6 +544,7 @@ export function buildSnapshot(db: DB, opts: { recent?: number; runs?: number; mi
   const minRelevance = opts.minRelevance ?? 0.5;
   return {
     generatedAt: new Date().toISOString(),
+    costs: costSummary(db),
     frontier: new FrontierStore(db).stats(),
     frontierBySource: frontierBySource(db),
     pages: pageTotals(db),
@@ -489,7 +561,160 @@ export function buildSnapshot(db: DB, opts: { recent?: number; runs?: number; mi
     assetList: assetList(db, recent),
     aggregatorList: aggregatorList(db, recent),
     runs: new MetricsStore(db).listRuns(runs),
+    keywords: keywordStats(db),
   };
+}
+
+export interface TimeseriesPoint {
+  t: string; // 桶起始时刻（ISO，UTC）
+  pages: number; // 抓取页面数
+  keep: number; // keep 页面数（status=ok 且正文≥80 字符）
+  extractions: number; // 抽取完成页面数
+  entities: number; // 实体新建/更新数
+  candidates: number; // 新候选 URL 数
+  llmUsd: number; // LLM 花费（美元）
+  serperCalls: number; // Serper 检索调用次数
+  frontierEnq: number; // 本桶新入队 frontier 数
+  frontierOut: number; // 本桶离队（完成/跳过/拦截）数
+  frontierQueued?: number; // 桶末待抓队列深度（仅 run 模式回推）
+}
+
+/** 近 N 小时的活动时间序列（按固定分钟桶聚合），供看板趋势图轮询。 */
+export function buildTimeseries(db: DB, hours = 12, bucketMinutes = 10): { bucketMinutes: number; points: TimeseriesPoint[] } {
+  const now = Math.floor(Date.now() / 1000);
+  return bucketedSeries(db, now - hours * 3600, bucketMinutes);
+}
+
+/** 本次 pipeline 运行的实时序列：从最近一次启动时刻算起，自适应桶宽，附本次累计。 */
+export function buildRunTimeseries(db: DB): {
+  runStartedAt: string | null;
+  bucketMinutes: number;
+  points: TimeseriesPoint[];
+  totals: Omit<TimeseriesPoint, 't'>;
+} {
+  const hasRuns = db
+    .prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name='pipeline_runs'")
+    .get() as { c: number };
+  const row = hasRuns.c
+    ? (db.prepare('SELECT MAX(started_at) s FROM pipeline_runs').get() as { s: string | null })
+    : { s: null };
+  const runStartedAt = row.s;
+  const totals: Omit<TimeseriesPoint, 't'> = { pages: 0, keep: 0, extractions: 0, entities: 0, candidates: 0, llmUsd: 0, serperCalls: 0, frontierEnq: 0, frontierOut: 0 };
+  if (!runStartedAt) return { runStartedAt: null, bucketMinutes: 1, points: [], totals };
+  const startSec = Math.floor(new Date(runStartedAt).getTime() / 1000);
+  const durMin = Math.max(1, (Math.floor(Date.now() / 1000) - startSec) / 60);
+  // 控制在 ~180 个点以内：短运行 1 分钟一桶，长运行自动加宽。
+  const bucketMinutes = Math.max(1, Math.ceil(durMin / 180));
+  const { points } = bucketedSeries(db, startSec, bucketMinutes);
+  for (const p of points) {
+    totals.pages += p.pages;
+    totals.keep += p.keep;
+    totals.extractions += p.extractions;
+    totals.entities += p.entities;
+    totals.candidates += p.candidates;
+    totals.llmUsd += p.llmUsd;
+    totals.serperCalls += p.serperCalls;
+    totals.frontierEnq += p.frontierEnq;
+    totals.frontierOut += p.frontierOut;
+  }
+  totals.llmUsd = Math.round(totals.llmUsd * 10000) / 10000;
+  // 回推每桶末的 frontier 待抓深度：从当前 queued 数倒推 depth[i-1] = depth[i] - 入队[i] + 离队[i]。
+  const queuedNow = (db.prepare("SELECT COUNT(*) c FROM crawl_frontier WHERE status='queued'").get() as { c: number }).c;
+  let depth = queuedNow;
+  for (let i = points.length - 1; i >= 0; i--) {
+    points[i].frontierQueued = Math.max(0, depth);
+    depth = depth - points[i].frontierEnq + points[i].frontierOut;
+  }
+  return { runStartedAt, bucketMinutes, points, totals };
+}
+
+function bucketedSeries(db: DB, sinceSec: number, bucketMinutes: number): { bucketMinutes: number; points: TimeseriesPoint[] } {
+  const sec = bucketMinutes * 60;
+  const now = Math.floor(Date.now() / 1000);
+  const since = Math.floor(sinceSec / sec) * sec;
+  const map = new Map<number, TimeseriesPoint>();
+  for (let b = since; b <= now; b += sec) {
+    map.set(b, { t: new Date(b * 1000).toISOString(), pages: 0, keep: 0, extractions: 0, entities: 0, candidates: 0, llmUsd: 0, serperCalls: 0, frontierEnq: 0, frontierOut: 0 });
+  }
+  const bucket = (col: string): string => `(CAST(strftime('%s', ${col}) AS INTEGER) / ${sec}) * ${sec}`;
+  const merge = (rows: Array<{ b: number } & Record<string, number>>, apply: (p: TimeseriesPoint, r: Record<string, number>) => void): void => {
+    for (const r of rows) {
+      const p = map.get(r.b);
+      if (p) apply(p, r);
+    }
+  };
+  merge(
+    db
+      .prepare(
+        `SELECT ${bucket('fetched_at')} b, COUNT(*) c,
+                SUM(CASE WHEN status='ok' AND text_len>=80 THEN 1 ELSE 0 END) k
+           FROM pages WHERE fetched_at IS NOT NULL AND CAST(strftime('%s', fetched_at) AS INTEGER) >= ? GROUP BY b`,
+      )
+      .all(since) as Array<{ b: number; c: number; k: number }>,
+    (p, r) => {
+      p.pages = r.c;
+      p.keep = r.k;
+    },
+  );
+  merge(
+    db
+      .prepare(`SELECT ${bucket('extracted_at')} b, COUNT(*) c FROM page_extractions WHERE extracted_at IS NOT NULL AND CAST(strftime('%s', extracted_at) AS INTEGER) >= ? GROUP BY b`)
+      .all(since) as Array<{ b: number; c: number }>,
+    (p, r) => {
+      p.extractions = r.c;
+    },
+  );
+  merge(
+    db
+      .prepare(`SELECT ${bucket('updated_at')} b, COUNT(*) c FROM entities WHERE updated_at IS NOT NULL AND CAST(strftime('%s', updated_at) AS INTEGER) >= ? GROUP BY b`)
+      .all(since) as Array<{ b: number; c: number }>,
+    (p, r) => {
+      p.entities = r.c;
+    },
+  );
+  merge(
+    db
+      .prepare(`SELECT ${bucket('created_at')} b, COUNT(*) c FROM url_candidates WHERE created_at IS NOT NULL AND CAST(strftime('%s', created_at) AS INTEGER) >= ? GROUP BY b`)
+      .all(since) as Array<{ b: number; c: number }>,
+    (p, r) => {
+      p.candidates = r.c;
+    },
+  );
+  merge(
+    db
+      .prepare(`SELECT ${bucket('enqueued_at')} b, COUNT(*) c FROM crawl_frontier WHERE enqueued_at IS NOT NULL AND CAST(strftime('%s', enqueued_at) AS INTEGER) >= ? GROUP BY b`)
+      .all(since) as Array<{ b: number; c: number }>,
+    (p, r) => {
+      p.frontierEnq = r.c;
+    },
+  );
+  merge(
+    db
+      .prepare(
+        `SELECT ${bucket('updated_at')} b, COUNT(*) c FROM crawl_frontier
+          WHERE status IN ('done','blocked','skipped') AND updated_at IS NOT NULL AND CAST(strftime('%s', updated_at) AS INTEGER) >= ? GROUP BY b`,
+      )
+      .all(since) as Array<{ b: number; c: number }>,
+    (p, r) => {
+      p.frontierOut = r.c;
+    },
+  );
+  const isSerper = "(kind = 'serper' OR (kind IS NULL AND bucket = 'serper'))";
+  merge(
+    db
+      .prepare(
+        `SELECT ${bucket('ts')} b,
+                COALESCE(SUM(CASE WHEN NOT ${isSerper} THEN cost_usd ELSE 0 END),0) usd,
+                COALESCE(SUM(CASE WHEN ${isSerper} THEN tokens_in ELSE 0 END),0) sc
+           FROM llm_spend WHERE CAST(strftime('%s', ts) AS INTEGER) >= ? GROUP BY b`,
+      )
+      .all(since) as Array<{ b: number; usd: number; sc: number }>,
+    (p, r) => {
+      p.llmUsd = Math.round(r.usd * 10000) / 10000;
+      p.serperCalls = r.sc;
+    },
+  );
+  return { bucketMinutes, points: [...map.values()] };
 }
 
 export type ExportType = 'software' | 'protocol' | 'hardware' | 'asset' | 'aggregator';

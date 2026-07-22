@@ -285,7 +285,7 @@ async function main(): Promise<void> {
     else throw new ArgError(`未知参数: ${args[i]}`);
   }
   const db = new Database(dbPath);
-  applySchema(db);
+  applySchema(db, { readOnly: true });
   interface CoverageRaw {
     status: string;
     text: string | null;

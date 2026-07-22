@@ -12,6 +12,7 @@ import { runSearchExpand } from './search-expand.js';
 import { runScoreCandidates } from './score-candidates.js';
 import { isLabelProvider, type LabelProvider } from './llm.js';
 import { sleep } from './worker-loop.js';
+import { MIN_BODY_CHARS } from './runtime-constants.js';
 
 /* ============================================================
  * 四线闭环一键编排，两种模式（config.PIPELINE.PARALLEL / --parallel / --serial）：
@@ -58,11 +59,13 @@ function queueStats(dbPath: string): QueueStats {
     frontierQueued: one(`SELECT COUNT(*) AS n FROM crawl_frontier WHERE status = 'queued'`),
     keywordsPending: one(`SELECT COUNT(*) AS n FROM search_keywords WHERE status = 'pending'`),
     candidatesPending: one(`SELECT COUNT(*) AS n FROM url_candidates WHERE status = 'pending'`),
+    // 与 selectKeepPages 的可选条件保持一致（text_len 下限），否则正文过短的 keep 页
+    // 永远抽不到却一直计为待办，crawl 的 moreWork 等待会变成永久挂起。
     extractPending: one(
       `SELECT COUNT(*) AS n FROM pages p
        JOIN v_keep_pages k ON k.url_hash = p.url_hash
        LEFT JOIN page_extractions e ON e.url_hash = p.url_hash
-       WHERE p.status = 'ok' AND e.url_hash IS NULL`,
+       WHERE p.status = 'ok' AND p.text_len >= ${MIN_BODY_CHARS} AND e.url_hash IS NULL`,
     ),
   };
   db.close();
@@ -145,6 +148,10 @@ export async function runPipeline(args: PipelineArgs): Promise<void> {
   const db = new Database(args.db);
   applySchema(db);
   const ledger = new BudgetLedger(db, args.budgetUsd);
+
+  // 记录本次 pipeline 启动时刻，供看板"本次抓取实时"视图定位起点。
+  db.exec(`CREATE TABLE IF NOT EXISTS pipeline_runs (started_at TEXT NOT NULL)`);
+  db.prepare(`INSERT INTO pipeline_runs (started_at) VALUES (?)`).run(new Date().toISOString());
 
   console.log(pc.bold(`\n=== pipeline（四线闭环编排，${args.parallel ? '并行' : '串行'}）===`));
   console.log(

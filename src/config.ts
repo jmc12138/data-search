@@ -18,6 +18,10 @@ const EnvSchema = z.object({
   QWEN_API_KEY: z.string().default(''), // 可选：Bearer 鉴权，本地服务通常留空
   // Serper 密钥：支持多密钥（逗号分隔），随机轮询提升并发、某 key 额度用尽自动摘除。
   SERPER_API_KEY: z.string().default(''),
+  // Tavily 密钥：同样支持多密钥（逗号分隔），随机轮询、额度用尽自动摘除。
+  TAVILY_API_KEY: z.string().default(''),
+  // 搜索后端：serper（默认，Google 结果+翻页）或 tavily（单次返回 max_results 条）。
+  SEARCH_PROVIDER: z.enum(['serper', 'tavily']).default('serper'),
   HTTPS_PROXY: z.string().default(''),
   HTTP_PROXY: z.string().default(''),
   NO_PROXY: z.string().default('localhost,127.0.0.1,api.deepseek.com,open.bigmodel.cn'),
@@ -30,6 +34,9 @@ const EnvSchema = z.object({
     .transform((v) => !['', '0', 'false', 'no', 'off'].includes(v.trim().toLowerCase())),
   // 问答回答里「下载命中 JSON」链接的对外基址（浏览器可达的本服务地址）；空=默认 http://localhost:8888。
   PUBLIC_BASE_URL: z.string().default(''),
+  // 管理/昂贵端点（重建索引、GitHub/协议/聚合站富集）的 Bearer 鉴权令牌。
+  // 留空=不鉴权（localhost/隧道内网默认）；设了值则这些写操作端点要求 Authorization: Bearer <token>。
+  ADMIN_TOKEN: z.string().default(''),
   // 抓网页时是否通过 proxychains 重启 CLI（true/false）。已被 CRAWL_PROXY（请求级 socks 代理，
   // 只抓取走代理，LLM/Serper/Triton 直连）取代，默认关；保留作回退开关。
   CRAWL_USE_PROXYCHAINS: z
@@ -65,7 +72,12 @@ export const config = {
 
   // ---- Serper 检索 ----
   SERPER_CONCURRENCY: 5, // Serper 搜索并发（账户有 RPM 限，太高会 429）
-  SERPER_PAGES: 1, // 每个关键词取几页（1 页 ~10 条，每页 1 credit）
+  SERPER_PAGES: 10, // 每个关键词取几页（1 页 ~10 条，每页 1 credit）
+
+  // ---- Tavily 检索 ----
+  TAVILY_CONCURRENCY: 5, // Tavily 搜索并发（每 key，乘以活 key 数）
+  TAVILY_MAX_RESULTS: 20, // 单次返回结果上限（Tavily 上限 20；无翻页概念）
+  TAVILY_SEARCH_DEPTH: 'basic' as 'basic' | 'advanced', // basic=1 credit，advanced=2 credit
 
   // ---- 抓取 ----
   CONCURRENCY: 100, // 静态抓取并发（fetchPage，HTTP 轻，网络等待为主不吃核；实际上限看代理出口带宽）
@@ -117,6 +129,10 @@ export const config = {
   // ---- 存储/审计 ----
   DB_PATH: 'data/search.db', // SQLite 路径
   LOG_DIR: 'data/logs', // 审计日志目录（每 run 一子目录）
+
+  // ---- 服务端搜索索引维护 ----
+  // 增量 reindex 轮询间隔（ms）：脏标记为真时后台增量重建 FTS/向量（向量层按 docHash 增量）。0=关闭。
+  SEARCH_REINDEX_INTERVAL_MS: 60_000,
 
   // ---- flash 抽取（导航四项：软件/协议/资产/聚合站）----
   EXTRACT: {
@@ -196,4 +212,6 @@ export const settings = {
   ...config,
   /** SERPER_API_KEY 拆成数组（支持逗号分隔多密钥）。 */
   SERPER_API_KEYS: env.SERPER_API_KEY.split(',').map((k) => k.trim()).filter(Boolean),
+  /** TAVILY_API_KEY 拆成数组（支持逗号分隔多密钥）。 */
+  TAVILY_API_KEYS: env.TAVILY_API_KEY.split(',').map((k) => k.trim()).filter(Boolean),
 };

@@ -159,7 +159,7 @@ export function renderRuns(runs: CrawlRunRecord[], format: ReportFormat): string
 export function runReport(args: ReportArgs): string {
   const db = new Database(args.db, { readonly: false, fileMustExist: false });
   db.pragma('busy_timeout = 5000');
-  applySchema(db);
+  applySchema(db, { readOnly: true });
   const runs = new MetricsStore(db).listRuns(args.limit);
   db.close();
   const output = renderRuns(runs, args.format);

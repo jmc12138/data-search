@@ -1,5 +1,6 @@
 import pLimit from 'p-limit';
 import { settings } from '../config.js';
+import { noteSerperCall } from '../llm/usage.js';
 import type { Hit } from '../models.js';
 import type { Retriever, SearchOptions } from './base.js';
 
@@ -75,11 +76,14 @@ export class SerperSearch implements Retriever {
     const gl = opts?.gl ?? 'us';
     const hl = opts?.hl ?? 'en';
     const all: Hit[] = [];
+    let fetched = 0;
     for (let p = 1; p <= pages; p++) {
       const { hits, organicCount } = await this.limit(() => this.searchPage(query, p, gl, hl));
       all.push(...hits);
-      if (organicCount < 100) break; // organic 不足 100 → 没有更多结果，提前停
+      fetched = p;
+      if (organicCount < 10) break; // organic 不足 10 → 没有更多结果，提前停
     }
+    opts?.onPagesFetched?.(fetched);
     return all;
   }
 
@@ -94,7 +98,7 @@ export class SerperSearch implements Retriever {
           'X-API-KEY': key,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ q: query, num: 100, page, gl, hl }),
+        body: JSON.stringify({ q: query, num: 10, page, gl, hl }),
       });
       if (!res.ok) {
         const body = await res.text();
@@ -105,6 +109,7 @@ export class SerperSearch implements Retriever {
         }
         throw new Error(`Serper HTTP ${res.status}: ${body.slice(0, 200)}`);
       }
+      noteSerperCall();
       const j = (await res.json()) as SerperResponse;
       return parseSerperResponse(j);
     }

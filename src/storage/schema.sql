@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS entities (
   norm_len        INTEGER,             -- length(canonical_norm)，编辑距离长度预筛用
   aliases         TEXT,                -- JSON 数组：已知别名/写法
   description     TEXT,
+  purpose         TEXT,                -- 用途/作用（Q「这些数据/软件有什么用」溯源；由摘要管线回填）
   homepage        TEXT,
   vendor_or_org   TEXT,
   repo_url        TEXT,                -- 软件代码仓库
@@ -233,6 +234,24 @@ CREATE TABLE IF NOT EXISTS entity_domains (  -- 实体 ↔ 领域 多对多（�
 );
 CREATE INDEX IF NOT EXISTS idx_entity_domains_domain ON entity_domains(domain_id);
 
+-- ===== 通用关系图：一张边表表达任意实体间关联（"用关系表建图"）。=====
+-- 加新关系类型只插数据、不改表结构；聚合站→软件→实例→领域 等多跳都靠它一条 JOIN 打通。
+-- 节点用 (kind,id) 二元组标识：aggregator=域名 / entity=entity_id / asset=instance_id / domain=domain_id。
+-- 由 src/storage/edges.ts 的 rebuildBackfillEdges() 从既有各表幂等回填（source='backfill'）。
+CREATE TABLE IF NOT EXISTS edges (
+  src_kind   TEXT NOT NULL,          -- aggregator | entity | asset | domain
+  src_id     TEXT NOT NULL,
+  rel        TEXT NOT NULL,          -- lists_software | instance_of | in_domain | aggregates ...
+  dst_kind   TEXT NOT NULL,
+  dst_id     TEXT NOT NULL,
+  confidence REAL,
+  source     TEXT,                   -- backfill | extract | manual
+  first_seen TEXT,
+  PRIMARY KEY (src_kind, src_id, rel, dst_kind, dst_id)
+);
+CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src_kind, src_id, rel);
+CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_kind, dst_id, rel);
+
 CREATE TABLE IF NOT EXISTS categories (      -- 每个 (kind, domain) 的分类词表；加领域=插数据
   kind          TEXT NOT NULL,             -- software | protocol | hardware
   domain_id     TEXT,                       -- NULL=通用
@@ -258,6 +277,7 @@ CREATE TABLE IF NOT EXISTS search_keywords (
   origin_entity TEXT,                 -- 触发它的实体 id（哪个新软件）
   status        TEXT NOT NULL DEFAULT 'pending', -- pending | done | skipped
   result_count  INTEGER NOT NULL DEFAULT 0,
+  pages_fetched INTEGER NOT NULL DEFAULT 0, -- 实际成功获取的搜索结果页数
   created_at    TEXT NOT NULL,
   searched_at   TEXT
 );
@@ -306,3 +326,26 @@ CREATE VIEW IF NOT EXISTS v_keep_pages AS
 SELECT url_hash, MAX(is_asset) AS is_asset, MAX(is_discovery) AS is_discovery
 FROM page_labels GROUP BY url_hash
 HAVING MAX(is_asset) = 1 OR MAX(is_discovery) = 1;
+
+-- 站点级视图：aggregators 按页面存储（一个域名多行，如 receiverbook.de 72 行），
+-- 「站点」概念此前只靠 domain 隐式聚合。sites 视图把同域名页面合并成一条站点级记录，
+-- 供看板/图/下钻直接查询站点身份，避免各处重复写 GROUP BY domain 的 MAX/最长 拼装。
+CREATE VIEW IF NOT EXISTS sites AS
+SELECT
+  domain,
+  COUNT(*)                        AS page_count,
+  MAX(COALESCE(listed_count, 0))  AS listed_count_max,
+  SUM(COALESCE(listed_count, 0))  AS listed_count_sum,
+  MIN(first_seen)                 AS first_seen,
+  MAX(updated_at)                 AS updated_at,
+  GROUP_CONCAT(DISTINCT agg_type) AS agg_types,
+  MAX(domain_id)                  AS domain_id
+FROM aggregators
+WHERE domain IS NOT NULL AND domain <> ''
+GROUP BY domain;
+
+-- 索引/派生状态表：记录搜索索引是否 dirty（抽取更新后置 1），供服务端增量 reindex 判定。
+CREATE TABLE IF NOT EXISTS index_state (
+  k TEXT PRIMARY KEY,
+  v TEXT
+);

@@ -3,6 +3,8 @@ import { normalizeEntityName } from '../taxonomy.js';
 import { urlHash } from '../normalize.js';
 import { settings } from '../config.js';
 import { classifyDomains, primaryDomain, isKnownDomain, canonicalizeCategory } from '../domains.js';
+import { recordInstanceEdges } from '../storage/edges.js';
+import { markSearchDirty } from '../storage/index-state.js';
 import type { EntityKind, PageExtraction } from './schema.js';
 
 type DB = InstanceType<typeof Database>;
@@ -540,6 +542,8 @@ export class EntityRegistry {
           batch_id: this.batchId,
           now,
         });
+        // 增量写图边：asset --instance_of--> entity、asset --in_domain--> domain（保留首次 first_seen）。
+        recordInstanceEdges(this.db, instanceId, swRes.entityId, pagePrimary);
         if (!existed) {
           this.entityBumpInstance.run({ now, entity_id: swRes.entityId });
           instances++;
@@ -563,6 +567,8 @@ export class EntityRegistry {
         });
       }
 
+      // 有新实体/实例入库 → 标记搜索索引为脏，供服务端增量 reindex。
+      if (entities > 0 || instances > 0) markSearchDirty(this.db);
       return { entities, instances, created };
     })();
   }

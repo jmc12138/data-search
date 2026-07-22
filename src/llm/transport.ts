@@ -8,6 +8,7 @@ import pRetry, { AbortError } from 'p-retry';
 import { resolve4 } from 'node:dns';
 import type { LookupFunction } from 'node:net';
 import { settings } from '../config.js';
+import { addUsage } from './usage.js';
 
 export interface ChatMsg {
   role: 'user' | 'assistant';
@@ -201,6 +202,7 @@ export async function anthropicMessagesStream(
   model: string,
   maxTokens: number,
   onDelta: (text: string) => void,
+  usageOut?: ChatUsage,
 ): Promise<{ text: string; usage: ChatUsage }> {
   initProxy();
   const url = anthropicMessagesUrl(baseUrl);
@@ -229,7 +231,7 @@ export async function anthropicMessagesStream(
   const decoder = new TextDecoder();
   let buf = '';
   let text = '';
-  const usage: ChatUsage = {};
+  const usage: ChatUsage = usageOut ?? {}; // 调用方传入时可在流中断后拿到已收到的部分 usage
   const handleEvent = (data: string): void => {
     if (!data || data === '[DONE]') return;
     let ev: {
@@ -265,32 +267,57 @@ export async function anthropicMessagesStream(
   return { text: text.trim(), usage };
 }
 
-export function completeDeepseekStream(
+/** DeepSeek 模型 → 计费分桶（flash / pro）；未知模型按 pro（贵桶）计并告警，避免默默估低。 */
+function deepseekBucket(model: string): 'flash' | 'pro' {
+  if (model === settings.DEEPSEEK_MODEL_FLASH) return 'flash';
+  if (model !== settings.DEEPSEEK_MODEL_PRO) {
+    console.error(`[llm] 未知 DeepSeek 模型 ${model}，按 pro 单价记账`);
+  }
+  return 'pro';
+}
+
+// 下面三个封装是 DeepSeek 调用的唯一入口，内部统一记账（addUsage → spendSink 落库）；
+// 调用方不要再手动 addUsage，否则会重复计费。
+
+export async function completeDeepseekStream(
   model: string,
   system: string,
   messages: ChatMsg[],
   maxTokens: number,
   onDelta: (text: string) => void,
 ): Promise<{ text: string; usage: ChatUsage }> {
-  return anthropicMessagesStream(
-    'DeepSeek',
-    settings.DEEPSEEK_BASE_URL,
-    settings.DEEPSEEK_API_KEY,
-    system,
-    messages,
-    model,
-    maxTokens,
-    onDelta,
-  );
+  const bucket = deepseekBucket(model);
+  const partial: ChatUsage = {};
+  try {
+    const r = await anthropicMessagesStream(
+      'DeepSeek',
+      settings.DEEPSEEK_BASE_URL,
+      settings.DEEPSEEK_API_KEY,
+      system,
+      messages,
+      model,
+      maxTokens,
+      onDelta,
+      partial,
+    );
+    addUsage(bucket, r.usage);
+    return r;
+  } catch (e) {
+    // 流中断：token 可能已计费，按已收到的 usage 兑底记账，不丢账。
+    if (partial.prompt_tokens !== undefined || partial.completion_tokens !== undefined) {
+      addUsage(bucket, partial);
+    }
+    throw e;
+  }
 }
 
-export function completeDeepseek(
+export async function completeDeepseek(
   model: string,
   system: string,
   messages: ChatMsg[],
   maxTokens: number,
 ): Promise<{ text: string; usage: ChatUsage }> {
-  return anthropicMessages(
+  const r = await anthropicMessages(
     'DeepSeek',
     settings.DEEPSEEK_BASE_URL,
     settings.DEEPSEEK_API_KEY,
@@ -299,16 +326,18 @@ export function completeDeepseek(
     model,
     maxTokens,
   );
+  addUsage(deepseekBucket(model), r.usage);
+  return r;
 }
 
 /** 同 completeDeepseek，但开启服务端联网搜索（模型自行检索并进上下文，最终返回文本块）。 */
-export function completeDeepseekWebSearch(
+export async function completeDeepseekWebSearch(
   model: string,
   system: string,
   messages: ChatMsg[],
   maxTokens: number,
 ): Promise<{ text: string; usage: ChatUsage }> {
-  return anthropicMessages(
+  const r = await anthropicMessages(
     'DeepSeek',
     settings.DEEPSEEK_BASE_URL,
     settings.DEEPSEEK_API_KEY,
@@ -318,4 +347,6 @@ export function completeDeepseekWebSearch(
     maxTokens,
     [WEB_SEARCH_TOOL],
   );
+  addUsage(deepseekBucket(model), r.usage);
+  return r;
 }

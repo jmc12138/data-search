@@ -6,6 +6,7 @@ import { fetchPage } from './fetcher/index.js';
 import { renderPage, closeBrowser } from './fetcher/render.js';
 import { retrieveAndRank, type SeedUrl } from './search-agent.js';
 import { agenticExpand } from './agent-expand.js';
+import { recordAgentSpend } from './llm/budget.js';
 import { audit } from './audit.js';
 import { SqliteStore } from './storage/sqlite-store.js';
 import type { Store } from './storage/store.js';
@@ -228,7 +229,7 @@ async function runCrawlUrls(input: string, opts: { maxPages?: number; dir?: stri
 
 async function runExpand(
   input: string,
-  opts: { output?: string; maxTurns?: number; webSearch?: boolean },
+  opts: { output?: string; maxTurns?: number; webSearch?: boolean; db?: string },
 ): Promise<void> {
   const fs = await import('node:fs');
   const path = await import('node:path');
@@ -249,6 +250,7 @@ async function runExpand(
     maxTurns,
     allowWebSearch: opts.webSearch !== false,
   });
+  recordAgentSpend(opts.db ?? settings.DB_PATH, r.costUsd); // agent 花费落 llm_spend（失败也要记，钱已花出）
   const kws = r.keywords;
   if (!kws.length) throw new Error(`扩展出 0 条关键词（agent 失败/超预算/超时）。rawResult: ${r.rawResult.slice(0, 200)}`);
 
@@ -304,10 +306,11 @@ async function main(): Promise<void> {
     .option('-o, --output <path>', '输出文件路径(默认 <input>.expanded.txt)')
     .option('--max-turns <n>', `agent 最大轮数(默认 ${settings.AGENT_MAX_TURNS})`)
     .option('--no-web-search', '禁用 WebSearch')
-    .action(async (input: string, opts: { output?: string; maxTurns?: string; webSearch?: boolean }) => {
+    .option('--db <path>', `agent 花费落账的 SQLite(默认 ${settings.DB_PATH})`)
+    .action(async (input: string, opts: { output?: string; maxTurns?: string; webSearch?: boolean; db?: string }) => {
       try {
         const maxTurns = opts.maxTurns !== undefined ? parseNonNegInt(opts.maxTurns, '--max-turns') : undefined;
-        await runExpand(input, { output: opts.output, maxTurns, webSearch: opts.webSearch });
+        await runExpand(input, { output: opts.output, maxTurns, webSearch: opts.webSearch, db: opts.db });
       } catch (e) {
         console.error(pc.red(fatalMsg(e)));
         process.exit(1);

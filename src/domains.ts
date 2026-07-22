@@ -38,7 +38,7 @@ export const DOMAINS: DomainDef[] = [
     domain_id: 'satellite_sdr',
     name_zh: '卫星SDR/地面站',
     name_en: 'Satellite SDR / Ground Station',
-    parent_id: 'radio_sdr',
+    parent_id: null,
     description: '卫星接收、地面站、气象/信标卫星、卫星跟踪与解码。',
     keywords: [
       'satellite', '卫星', 'satnogs', 'ground station', '地面站', 'noaa apt', 'apt ',
@@ -98,6 +98,19 @@ export const DOMAINS: DomainDef[] = [
     parent_id: 'underwater_acoustic',
     description: '主/被动声呐、侧扫声呐、声呐软件。',
     keywords: ['sonar', '声呐', '声纳', 'side scan', '侧扫', 'active sonar', 'passive sonar', 'echosounder', '回声测深'],
+  },
+  {
+    domain_id: 'underwater_robot',
+    name_zh: '水下机器人',
+    name_en: 'Underwater Robot / ROV / AUV',
+    parent_id: 'underwater_acoustic',
+    description: '水下机器人/无人潜航器：ROV、AUV/UUV、水下滑翔机及其控制/通信软硬件。',
+    keywords: [
+      '水下机器人', '水下航行器', '水下无人', '无人潜航', '水下滑翔机', 'underwater robot',
+      'underwater vehicle', 'remotely operated vehicle', 'rov ', '(rov)', 'auv', 'uuv',
+      'autonomous underwater', 'ardusub', 'bluerov', 'blue robotics', 'underwater glider',
+      'seaglider', 'work-class rov', 'tethered robot', '潜水器',
+    ],
   },
   {
     domain_id: 'submarine_signal',
@@ -161,6 +174,11 @@ export const CATEGORIES: CategoryDef[] = [
   { kind: 'hardware', domain_id: 'underwater_acoustic', category_slug: '声学modem', name_zh: '声学 Modem' },
   { kind: 'hardware', domain_id: 'underwater_acoustic', category_slug: '声呐', name_zh: '声呐' },
   { kind: 'hardware', domain_id: 'underwater_acoustic', category_slug: '采集器', name_zh: '采集/记录器' },
+  // 水下机器人专属分类
+  { kind: 'software', domain_id: 'underwater_robot', category_slug: '控制固件', name_zh: '控制/自驾固件' },
+  { kind: 'software', domain_id: 'underwater_robot', category_slug: '地面站', name_zh: '地面站/操控端' },
+  { kind: 'hardware', domain_id: 'underwater_robot', category_slug: 'rov平台', name_zh: 'ROV/AUV 平台' },
+  { kind: 'hardware', domain_id: 'underwater_robot', category_slug: '推进器', name_zh: '推进器/执行器' },
   // 卫星领域专属分类
   { kind: 'software', domain_id: 'satellite_sdr', category_slug: '地面站', name_zh: '地面站软件' },
   { kind: 'software', domain_id: 'satellite_sdr', category_slug: '跟踪预报', name_zh: '跟踪/预报' },

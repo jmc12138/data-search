@@ -62,7 +62,7 @@ export function collectDocs(db: DB): SearchDoc[] {
 
   const sw = db
     .prepare(
-      `SELECT entity_id, canonical, category, aliases, description, vendor_or_org, repo_url, homepage
+      `SELECT entity_id, canonical, category, aliases, description, purpose, vendor_or_org, repo_url, homepage
        FROM entities WHERE kind='software'`,
     )
     .all() as Array<Record<string, unknown>>;
@@ -77,6 +77,7 @@ export function collectDocs(db: DB): SearchDoc[] {
         nz(r.category),
         nz(r.vendor_or_org),
         nz(r.description),
+        nz(r.purpose),
         nz(r.repo_url),
         nz(r.homepage),
         dom.forEntity(nz(r.entity_id)),
@@ -88,14 +89,14 @@ export function collectDocs(db: DB): SearchDoc[] {
   }
 
   const pr = db
-    .prepare(`SELECT entity_id, canonical, category, aliases, description FROM entities WHERE kind='protocol'`)
+    .prepare(`SELECT entity_id, canonical, category, aliases, description, purpose FROM entities WHERE kind='protocol'`)
     .all() as Array<Record<string, unknown>>;
   for (const r of pr) {
     docs.push({
       kind: 'protocol',
       ref: nz(r.entity_id),
       title: nz(r.canonical),
-      body: [nz(r.canonical), nz(r.category), jsonList(r.aliases), nz(r.description), dom.forEntity(nz(r.entity_id))]
+      body: [nz(r.canonical), nz(r.category), jsonList(r.aliases), nz(r.description), nz(r.purpose), dom.forEntity(nz(r.entity_id))]
         .filter(Boolean)
         .join(' '),
       url: null,
@@ -104,7 +105,7 @@ export function collectDocs(db: DB): SearchDoc[] {
 
   const hw = db
     .prepare(
-      `SELECT entity_id, canonical, category, aliases, description, vendor_or_org, homepage
+      `SELECT entity_id, canonical, category, aliases, description, purpose, vendor_or_org, homepage
        FROM entities WHERE kind='hardware'`,
     )
     .all() as Array<Record<string, unknown>>;
@@ -119,6 +120,7 @@ export function collectDocs(db: DB): SearchDoc[] {
         nz(r.category),
         nz(r.vendor_or_org),
         nz(r.description),
+        nz(r.purpose),
         nz(r.homepage),
         dom.forEntity(nz(r.entity_id)),
       ]

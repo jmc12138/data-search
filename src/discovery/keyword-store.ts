@@ -16,6 +16,7 @@ export interface KeywordRow {
   origin_entity: string | null;
   status: KeywordStatus;
   result_count: number;
+  pages_fetched: number;
   created_at: string;
   searched_at: string | null;
 }
@@ -48,7 +49,8 @@ export class KeywordStore {
        ON CONFLICT(keyword_norm) DO NOTHING`,
     );
     this.markStmt = db.prepare(
-      `UPDATE search_keywords SET status = @status, result_count = @result_count, searched_at = @now
+      `UPDATE search_keywords SET status = @status, result_count = @result_count,
+              pages_fetched = MAX(pages_fetched, @pages_fetched), searched_at = @now
        WHERE keyword_norm = @keyword_norm`,
     );
     this.pendingStmt = db.prepare(
@@ -83,11 +85,12 @@ export class KeywordStore {
     return this.pendingStmt.all(limit) as KeywordRow[];
   }
 
-  mark(keywordNorm: string, status: 'done' | 'skipped', resultCount = 0): void {
+  mark(keywordNorm: string, status: 'done' | 'skipped', resultCount = 0, pagesFetched = 0): void {
     this.markStmt.run({
       keyword_norm: keywordNorm,
       status,
       result_count: resultCount,
+      pages_fetched: pagesFetched,
       now: new Date().toISOString(),
     });
   }

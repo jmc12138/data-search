@@ -69,8 +69,9 @@ export function selectKeepPages(db: DB, limit: number): KeepPage[] {
 export async function runExtract(args: ExtractArgs, extractor: Extractor = flashExtractor()): Promise<{ done: number; failed: number }> {
   const db = new Database(args.db);
   applySchema(db);
-  const ledger = args.budgetUsd > 0 ? new BudgetLedger(db, args.budgetUsd) : null;
-  ledger?.install();
+  // 不管有没有预算上限都装账本：花费/Serper 次数始终落库（<=0 仅表示不限额）。
+  const ledger = new BudgetLedger(db, args.budgetUsd);
+  ledger.install();
   const registry = new EntityRegistry(db);
   registry.seed(loadEntitySeeds());
   const candidates = new CandidateStore(db);

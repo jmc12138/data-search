@@ -10,7 +10,7 @@ import {
   type ChatMsg,
   type ChatUsage,
 } from './llm/transport.js';
-import type { UsageBucket } from './llm/usage.js';
+import { addUsage, type UsageBucket } from './llm/usage.js';
 
 export const MODEL_FLASH = settings.DEEPSEEK_MODEL_FLASH;
 export const MODEL_PRO = settings.DEEPSEEK_MODEL_PRO;
@@ -52,8 +52,8 @@ const LABEL_PROVIDERS: Record<ChatLabelProvider, () => LabelModel> = {
     provider: 'glm-5.2',
     model: MODEL_ZHIPU,
     maxTokens: 8192,
-    complete: async (system, messages, maxTokens) =>
-      anthropicMessages(
+    complete: async (system, messages, maxTokens) => {
+      const r = await anthropicMessages(
         '智谱',
         settings.ZHIPU_BASE_URL,
         settings.ZHIPU_API_KEY,
@@ -61,7 +61,10 @@ const LABEL_PROVIDERS: Record<ChatLabelProvider, () => LabelModel> = {
         messages,
         MODEL_ZHIPU,
         maxTokens ?? 8192,
-      ),
+      );
+      addUsage('glm', r.usage); // 订阅制不计费，仅计 token/调用数
+      return r;
+    },
   }),
 };
 

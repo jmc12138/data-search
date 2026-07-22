@@ -5,8 +5,10 @@ import pc from 'picocolors';
 import { settings } from './config.js';
 import { ArgError, parseNonNegInt, parseRequiredString } from './args.js';
 import { applySchema } from './storage/schema.js';
+import { isSearchDirty, clearSearchDirty } from './storage/index-state.js';
+import { BudgetLedger } from './llm/budget.js';
 import { isMainModule } from './main-module.js';
-import { buildSnapshot, exportCsv, softwarePage, protocolPage, hardwarePage, domainOptions, type ExportType } from './dashboard/data.js';
+import { buildSnapshot, buildTimeseries, buildRunTimeseries, exportCsv, softwarePage, protocolPage, hardwarePage, domainOptions, type ExportType } from './dashboard/data.js';
 import { DASHBOARD_HTML } from './dashboard/page.js';
 import {
   keywordSearch,
@@ -22,6 +24,7 @@ import { handleChatCompletions, handleModels } from './search/chat.js';
 import { runGithubEnrich, githubStats, githubList, githubGet, ensureGithubTable, type EnrichStats } from './github/enrich.js';
 import { runProtocolSummarize, protocolStats, protocolList, protocolGet, ensureProtocolTable, type ProtoStats } from './protocol/summary.js';
 import { runAggregatorSummarize, aggregatorSummaryStats, aggregatorGet, ensureAggregatorSummaryTable, type AggStats } from './aggregator/summary.js';
+import { domainSummaryGet, domainSummaryStats } from './domain-summaries.js';
 
 const EXPORT_TYPES: ExportType[] = ['software', 'protocol', 'hardware', 'asset', 'aggregator'];
 const SEARCH_KINDS = new Set(['all', 'software', 'protocol', 'hardware', 'asset', 'aggregator']);
@@ -79,6 +82,26 @@ function sendJson(res: ServerResponse, code: number, obj: unknown): void {
   sendBody(res, code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, JSON.stringify(obj));
 }
 
+/** 500 统一处理：完整异常写服务端日志，只回客户端一句通用错误，不外露内部堆栈/SQL/路径。 */
+function sendServerError(res: ServerResponse, where: string, e: unknown): void {
+  console.error(pc.red(`[server] ${where} 处理失败: ${(e as Error).stack ?? String(e)}`));
+  sendJson(res, 500, { error: '服务器内部错误' });
+}
+
+/**
+ * 管理/昂贵端点鉴权：settings.ADMIN_TOKEN 为空时放行（localhost/隧道内网默认）；
+ * 设了值则要求 Authorization: Bearer <token>。未通过返回 401 并已结束响应，返回 false。
+ */
+function requireAdmin(req: IncomingMessage, res: ServerResponse): boolean {
+  const token = settings.ADMIN_TOKEN;
+  if (!token) return true;
+  const auth = String(req.headers['authorization'] ?? '');
+  const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  if (m && m[1] === token) return true;
+  sendJson(res, 401, { error: '未授权：需要有效的管理令牌' });
+  return false;
+}
+
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let data = '';
@@ -108,6 +131,7 @@ function startReindex(db: DB): void {
       const docs = collectDocs(db);
       reindexState.fts = rebuildFts(db, docs);
       reindexState.vec = await rebuildVec(db, docs);
+      clearSearchDirty(db); // 索引已跟上最新数据
     } catch (e) {
       reindexState.error = (e as Error).message;
     } finally {
@@ -252,7 +276,7 @@ async function handleSearch(db: DB, url: URL, res: ServerResponse): Promise<void
     }
     return sendJson(res, 400, { error: `mode 必须是 keyword|rag|hybrid|agentic` });
   } catch (e) {
-    return sendJson(res, 500, { error: (e as Error).message });
+    return sendServerError(res, url.pathname, e);
   }
 }
 
@@ -331,7 +355,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       }
       sendBody(res, 200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body);
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -351,7 +375,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
         'cache-control': 'no-store',
       }, csv);
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -368,7 +392,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
   if (method === 'GET' && url.pathname === '/api/search/export') {
     const q = (url.searchParams.get('q') ?? '').trim();
     const kind = url.searchParams.get('kind') ?? 'all';
-    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+    const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 50));
     if (!q) {
       sendJson(res, 400, { error: 'q 不能为空' });
       return;
@@ -388,7 +412,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
           'cache-control': 'no-store',
         }, JSON.stringify({ q, kind, count: items.length, items }, null, 2));
       } catch (e) {
-        sendJson(res, 500, { error: (e as Error).message });
+        sendServerError(res, url.pathname, e);
       }
     })();
     return;
@@ -397,11 +421,12 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { index: indexStats(db), reindex: reindexState });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
   if (method === 'POST' && url.pathname === '/api/search/reindex') {
+    if (!requireAdmin(req, res)) return;
     startReindex(db);
     sendJson(res, 202, { started: true, state: reindexState });
     return;
@@ -409,6 +434,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
 
   // ---------- GitHub 摘要（功能3）----------
   if (method === 'POST' && url.pathname === '/api/github/enrich') {
+    if (!requireAdmin(req, res)) return;
     void (async () => {
       try {
         const body = JSON.parse((await readBody(req)) || '{}') as { limit?: number; onlyMissing?: boolean };
@@ -416,7 +442,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
         startGithubEnrich(db, limit, body.onlyMissing ?? true);
         sendJson(res, 202, { started: true, state: githubState });
       } catch (e) {
-        sendJson(res, 500, { error: (e as Error).message });
+        sendServerError(res, url.pathname, e);
       }
     })();
     return;
@@ -425,7 +451,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { state: githubState, stats: githubStats(db) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -434,7 +460,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       const limit = Math.min(100000, Math.max(1, Number(url.searchParams.get('limit')) || 200));
       sendJson(res, 200, { list: githubList(db, limit), stats: githubStats(db) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -446,10 +472,14 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       const q = url.searchParams.get('q') ?? '';
       const domain = url.searchParams.get('domain') ?? '';
       const page = softwarePage(db, { offset, limit, q, domain });
-      const rows = page.rows.map((r) => ({ ...r, summary: githubGet(db, r.canonical) }));
+      const rows = page.rows.map((r) => ({
+        ...r,
+        summary: githubGet(db, r.canonical),
+        domainSummary: domainSummaryGet(db, r.canonical, domain),
+      }));
       sendJson(res, 200, { rows, total: page.total, offset, limit });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -460,10 +490,14 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       const q = url.searchParams.get('q') ?? '';
       const domain = url.searchParams.get('domain') ?? '';
       const page = protocolPage(db, { offset, limit, q, domain });
-      const rows = page.rows.map((r) => ({ ...r, summary: protocolGet(db, r.canonical) }));
+      const rows = page.rows.map((r) => ({
+        ...r,
+        summary: protocolGet(db, r.canonical),
+        domainSummary: domainSummaryGet(db, r.canonical, domain),
+      }));
       sendJson(res, 200, { rows, total: page.total, offset, limit });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -474,9 +508,13 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       const q = url.searchParams.get('q') ?? '';
       const domain = url.searchParams.get('domain') ?? '';
       const page = hardwarePage(db, { offset, limit, q, domain });
-      sendJson(res, 200, { rows: page.rows, total: page.total, offset, limit });
+      const rows = page.rows.map((r) => ({
+        ...r,
+        domainSummary: domainSummaryGet(db, r.canonical, domain),
+      }));
+      sendJson(res, 200, { rows, total: page.total, offset, limit });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -484,7 +522,29 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { domains: domainOptions(db) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/timeseries') {
+    try {
+      if (url.searchParams.get('mode') === 'run') {
+        sendJson(res, 200, buildRunTimeseries(db));
+        return;
+      }
+      const hours = Math.min(72, Math.max(1, Number(url.searchParams.get('hours') ?? 12) || 12));
+      const bucketMinutes = Math.min(60, Math.max(1, Number(url.searchParams.get('bucket') ?? 10) || 10));
+      sendJson(res, 200, buildTimeseries(db, hours, bucketMinutes));
+    } catch (e) {
+      sendServerError(res, url.pathname, e);
+    }
+    return;
+  }
+  if (method === 'GET' && url.pathname === '/api/domain-summary/status') {
+    try {
+      sendJson(res, 200, { stats: domainSummaryStats(db) });
+    } catch (e) {
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -497,13 +557,14 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { row: githubGet(db, canonical) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
 
   // ---------- 协议摘要 ----------
   if (method === 'POST' && url.pathname === '/api/protocol/summarize') {
+    if (!requireAdmin(req, res)) return;
     void (async () => {
       try {
         const body = JSON.parse((await readBody(req)) || '{}') as { limit?: number; onlyMissing?: boolean };
@@ -511,7 +572,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
         startProtocolSummarize(db, limit, body.onlyMissing ?? true);
         sendJson(res, 202, { started: true, state: protocolState });
       } catch (e) {
-        sendJson(res, 500, { error: (e as Error).message });
+        sendServerError(res, url.pathname, e);
       }
     })();
     return;
@@ -520,7 +581,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { state: protocolState, stats: protocolStats(db) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -529,7 +590,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
       const limit = Math.min(100000, Math.max(1, Number(url.searchParams.get('limit')) || 1000));
       sendJson(res, 200, { list: protocolList(db, limit), stats: protocolStats(db) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -542,11 +603,12 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { row: protocolGet(db, canonical) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
   if (method === 'POST' && url.pathname === '/api/aggregator/enrich') {
+    if (!requireAdmin(req, res)) return;
     void (async () => {
       try {
         const body = JSON.parse((await readBody(req)) || '{}') as { limit?: number; onlyMissing?: boolean };
@@ -554,7 +616,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
         startAggregatorSummarize(db, limit, body.onlyMissing ?? true);
         sendJson(res, 202, { started: true, state: aggregatorState });
       } catch (e) {
-        sendJson(res, 500, { error: (e as Error).message });
+        sendServerError(res, url.pathname, e);
       }
     })();
     return;
@@ -563,7 +625,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { state: aggregatorState, stats: aggregatorSummaryStats(db) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -576,7 +638,7 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
     try {
       sendJson(res, 200, { row: aggregatorGet(db, u) });
     } catch (e) {
-      sendJson(res, 500, { error: (e as Error).message });
+      sendServerError(res, url.pathname, e);
     }
     return;
   }
@@ -587,6 +649,8 @@ export function handleRequest(db: DB, dbPath: string, req: IncomingMessage, res:
 export function runServer(args: ServerArgs): ReturnType<typeof createServer> {
   const db = new Database(args.db);
   applySchema(db);
+  // 问答等服务内 LLM 调用也落账 llm_spend（不限预算，只记账）。
+  new BudgetLedger(db, 0).install();
   // 建好新功能所需的表（幂等）。
   ensureGithubTable(db);
   ensureProtocolTable(db);
@@ -600,6 +664,16 @@ export function runServer(args: ServerArgs): ReturnType<typeof createServer> {
     console.error(pc.yellow(`[search] FTS 初始化失败: ${(e as Error).message}`));
   }
 
+  // 增量 reindex 轮询：抽取/富集写入新数据后置脏，这里择机后台重建（向量层按 docHash 增量）。
+  const reindexEveryMs = settings.SEARCH_REINDEX_INTERVAL_MS;
+  let reindexTimer: ReturnType<typeof setInterval> | null = null;
+  if (reindexEveryMs > 0) {
+    reindexTimer = setInterval(() => {
+      if (!reindexState.running && isSearchDirty(db)) startReindex(db);
+    }, reindexEveryMs);
+    reindexTimer.unref?.();
+  }
+
   const server = createServer((req, res) => handleRequest(db, args.db, req, res));
   server.listen(args.port, args.host, () => {
     console.log(pc.bold(`\n=== 发现引擎看板 ===`));
@@ -608,6 +682,7 @@ export function runServer(args: ServerArgs): ReturnType<typeof createServer> {
     console.log(pc.dim('  Ctrl+C 退出'));
   });
   const close = (): void => {
+    if (reindexTimer) clearInterval(reindexTimer);
     server.close();
     db.close();
     process.exit(0);
