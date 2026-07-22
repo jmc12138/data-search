@@ -53,9 +53,9 @@ describe('SQLite versioned migrator', () => {
         .map((row) => row.name);
       const second = migrateDatabase(database);
 
-      expect(first).toEqual({ appliedVersions: [1], currentVersion: 1 });
-      expect(second).toEqual({ appliedVersions: [], currentVersion: 1 });
-      expect(migrationRows).toHaveLength(1);
+      expect(first).toEqual({ appliedVersions: [1, 2], currentVersion: 2 });
+      expect(second).toEqual({ appliedVersions: [], currentVersion: 2 });
+      expect(migrationRows).toHaveLength(2);
       expect(migrationRows[0]).toMatchObject({ version: 1, name: 'core' });
       expect(migrationRows[0]?.checksum).toMatch(/^[a-f0-9]{64}$/);
       expect(tables).toEqual(
@@ -92,7 +92,7 @@ describe('SQLite versioned migrator', () => {
     const database = openSqliteConnection({ filename: temporaryDatabasePath(), mode: 'read-write' });
     try {
       const failingMigration: MigrationSource = {
-        version: 2,
+        version: 3,
         name: 'failing',
         sql: 'CREATE TABLE should_rollback (id INTEGER); INSERT INTO missing_table VALUES (1);',
       };
@@ -108,7 +108,7 @@ describe('SQLite versioned migrator', () => {
         .get();
       const version = database
         .prepare<[], { count: number }>(
-          'SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 2',
+          'SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 3',
         )
         .get();
 
@@ -146,7 +146,7 @@ describe('SQLite versioned migrator', () => {
 
     const readonly = openSqliteConnection({ filename, mode: 'read-only' });
     try {
-      expect(migrateDatabase(readonly)).toEqual({ appliedVersions: [], currentVersion: 1 });
+      expect(migrateDatabase(readonly)).toEqual({ appliedVersions: [], currentVersion: 2 });
     } finally {
       readonly.close();
     }

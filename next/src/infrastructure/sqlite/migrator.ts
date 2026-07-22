@@ -68,8 +68,15 @@ function validateMigrations(migrations: readonly MigrationSource[]): readonly Mi
 }
 
 export function loadCoreMigrations(): readonly MigrationSource[] {
-  const sql = readFileSync(new URL('./migrations/0001_core.sql', import.meta.url), 'utf8');
-  return Object.freeze([Object.freeze({ version: 1, name: 'core', sql })]);
+  const coreSql = readFileSync(new URL('./migrations/0001_core.sql', import.meta.url), 'utf8');
+  const workInvariantsSql = readFileSync(
+    new URL('./migrations/0002_work_invariants.sql', import.meta.url),
+    'utf8',
+  );
+  return Object.freeze([
+    Object.freeze({ version: 1, name: 'core', sql: coreSql }),
+    Object.freeze({ version: 2, name: 'work-invariants', sql: workInvariantsSql }),
+  ]);
 }
 
 export function migrateDatabase(
