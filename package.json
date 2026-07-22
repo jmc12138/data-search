@@ -24,6 +24,7 @@
     "parity:features": "tsx tools/parity/feature-matrix.ts",
     "parity:backup": "tsx tools/parity/backup-db.ts",
     "parity:manifest": "tsx tools/parity/db-manifest.ts",
+    "parity:baseline": "tsx tools/parity/baseline.ts",
     "test:parity": "vitest run test/parity-*.test.ts",
     "build": "tsc -p tsconfig.json && node -e \"require('fs').copyFileSync('src/storage/schema.sql','dist/storage/schema.sql')\"",
     "start": "node dist/cli.js",
