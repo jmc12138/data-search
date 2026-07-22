@@ -489,7 +489,7 @@ A 的 379 项 TypeScript 测试和 build 保持通过。
 
 ## 7. 阶段 3：统一 runtime
 
-**状态：** in_progress（2026-07-23）。Task 3.1 至 Task 3.5 已完成，继续 Task 3.6。
+**状态：** in_progress（2026-07-23）。Task 3.1 至 Task 3.6 已完成，进入 Checkpoint 3。
 
 ### Task 3.1：重试策略和错误分类
 
@@ -562,6 +562,10 @@ browser 不会关闭。
 **依赖：** Task 3.4。
 
 ### Task 3.6：预算停止和 usage 集成
+
+**状态：** completed（2026-07-23）。远端 `datasearch-dev` 中 B 全量 77 项测试、typecheck
+和 build 通过；usage recorder 在 handler 后幂等 flush，预算在同一 `sqlite-write` 租约内读取，
+达到预算后仅过滤 `llm-paid`/`search-paid`，非付费收尾和其他 run 不受影响。
 
 **文件：**
 
@@ -773,7 +777,7 @@ provenance。
 | 0 A 基线 | completed | 57 项 feature、76 项 parity、online backup、PASS baseline report |
 | 1 B 骨架 | completed | 22 项 B 测试、typecheck/build、boundary、domain schema、extension contract |
 | 2 数据层 | completed | 49 项 B 测试、A 379 项测试、WAL 迁移、只读源、确定性 A/B 数据对照 |
-| 3 Runtime | in_progress | Task 3.1-3.5 已完成；76 项 B 测试、typecheck/build 通过，继续 budget/usage |
+| 3 Runtime | in_progress | Task 3.1-3.6 已完成；77 项 B 测试、typecheck/build 通过，进入 Checkpoint 3 |
 | 4 模块迁移 | pending | 完整离线 replay |
 | 5 外部接口 | pending | CLI/HTTP/Dashboard/training contracts |
 | 6 A/B 验证 | pending | parity、performance、rollback reports |

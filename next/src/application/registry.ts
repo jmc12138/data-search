@@ -212,6 +212,15 @@ export class TaskRegistry {
     return registered.definition;
   }
 
+  listTaskDefinitions(): readonly TaskDefinition<unknown, unknown>[] {
+    if (!this.#frozen) registryError('REGISTRY_NOT_FROZEN', 'registry 尚未冻结');
+    return Object.freeze(
+      [...this.#tasks.values()]
+        .map((registered) => registered.definition)
+        .sort((left, right) => left.kind.localeCompare(right.kind)),
+    );
+  }
+
   listMigrationVersions(): readonly number[] {
     return Object.freeze([...this.#migrations.keys()].sort((left, right) => left - right));
   }

@@ -1,9 +1,12 @@
 import type { RunId, Instant } from '../domain/ids.js';
 import { addMilliseconds } from '../domain/ids.js';
 import type { WorkRepository } from '../application/ports/work-repository.js';
+import type { TaskRegistry } from '../application/registry.js';
+import type { UsageRepository } from '../application/ports/usage-repository.js';
 import { AppError, isAppError } from '../domain/errors.js';
 import { ResourcePools } from './resource-pools.js';
 import { LeaseRecovery } from './recovery.js';
+import { BudgetController } from './budget.js';
 import { RunScope } from './run-scope.js';
 import { TaskExecutor, type RuntimeIdFactory, type TaskExecutionOutcome } from './task-executor.js';
 
@@ -24,6 +27,8 @@ export interface SchedulerOptions {
   readonly workerCount?: number;
   readonly recoveryRetryDelayMs?: number;
   readonly renewIntervalMs?: number;
+  readonly registry: TaskRegistry;
+  readonly usageRepository?: UsageRepository;
 }
 
 function schedulerError(code: string, message: string): never {
@@ -42,6 +47,7 @@ export class Scheduler {
   readonly #leaseDurationMs: number;
   readonly #workerCount: number;
   readonly #recovery: LeaseRecovery;
+  readonly #budgetController: BudgetController | undefined;
   #stopped = false;
 
   constructor(options: SchedulerOptions) {
@@ -64,6 +70,13 @@ export class Scheduler {
     this.#now = options.now ?? (() => new Date().toISOString() as Instant);
     this.#leaseDurationMs = leaseDurationMs;
     this.#workerCount = workerCount;
+    this.#budgetController = options.usageRepository
+      ? new BudgetController({
+          runId: this.#runId,
+          registry: options.registry,
+          usageRepository: options.usageRepository,
+        })
+      : undefined;
     this.#recovery = new LeaseRecovery({
       runId: this.#runId,
       owner: this.#owner,
@@ -99,6 +112,7 @@ export class Scheduler {
         eventId: this.#idFactory.eventId(),
         now,
         leaseUntil: addMilliseconds(now, this.#leaseDurationMs),
+        blockedTaskKinds: this.#budgetController?.blockedTaskKinds(),
       }),
     );
     if (!claimed) return Object.freeze({ disposition: 'idle', processed: 0 });

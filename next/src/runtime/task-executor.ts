@@ -2,6 +2,8 @@ import type { TaskRegistry } from '../application/registry.js';
 import type {
   NewWorkItem,
   TaskContext,
+  TaskUsageEvent,
+  TaskUsageRecorder,
   TaskDefinition,
 } from '../application/modules.js';
 import type { UnitOfWork } from '../application/ports/unit-of-work.js';
@@ -10,6 +12,7 @@ import type {
   WorkRecord,
   WorkRepository,
 } from '../application/ports/work-repository.js';
+import type { UsageRepository } from '../application/ports/usage-repository.js';
 import { AppError, type JsonValue } from '../domain/errors.js';
 import type { AttemptId, EventId, Instant, WorkId } from '../domain/ids.js';
 import { classifyError, type ClassifiedError } from './error-classifier.js';
@@ -55,6 +58,7 @@ export interface TaskExecutorOptions {
   readonly idFactory: RuntimeIdFactory;
   readonly now?: () => Instant;
   readonly randomValue?: () => number;
+  readonly usageRepository?: UsageRepository;
 }
 
 function executorError(code: string, message: string, cause?: unknown): AppError {
@@ -106,6 +110,7 @@ export class TaskExecutor {
   readonly #idFactory: RuntimeIdFactory;
   readonly #now: () => Instant;
   readonly #randomValue: () => number;
+  readonly #usageRepository: UsageRepository | undefined;
 
   constructor(options: TaskExecutorOptions) {
     if (!options.owner.trim()) throw executorError('TASK_EXECUTOR_OWNER_INVALID', 'owner 不能为空');
@@ -117,10 +122,12 @@ export class TaskExecutor {
     this.#idFactory = options.idFactory;
     this.#now = options.now ?? (() => new Date().toISOString() as Instant);
     this.#randomValue = options.randomValue ?? Math.random;
+    this.#usageRepository = options.usageRepository;
   }
 
   async execute(work: WorkRecord, signal: AbortSignal): Promise<TaskExecutionOutcome> {
     let definition: TaskDefinition<unknown, unknown> | undefined;
+    const usageEvents: TaskUsageEvent[] = [];
     try {
       definition = this.#registry.getTaskDefinition(work.taskKind);
       if (work.payloadVersion !== definition.payloadVersion) {
@@ -137,6 +144,7 @@ export class TaskExecutor {
           workId: work.workId,
           attemptId: work.currentAttemptId ?? this.#idFactory.attemptId(),
           signal,
+          usage: this.createUsageRecorder(usageEvents),
         };
         const execution = await this.#registry.execute(work.taskKind, context, work.payload);
         if (signal.aborted) throw abortError();
@@ -147,6 +155,7 @@ export class TaskExecutor {
         const now = this.#now();
         const downstreamInputs = execution.next.map((next) => childInput(work, next, now, this.#idFactory));
         lease.release();
+        await this.flushUsage(work.runId, usageEvents);
         const completed = await this.withSqliteWrite(() =>
           this.#unitOfWork.completeTask({
             workId: work.workId,
@@ -170,7 +179,12 @@ export class TaskExecutor {
         lease.release();
       }
     } catch (cause) {
-      return this.handleFailure(work, definition, signal.aborted ? abortError() : cause);
+      return this.handleFailure(
+        work,
+        definition,
+        signal.aborted ? abortError() : cause,
+        usageEvents,
+      );
     }
   }
 
@@ -178,7 +192,13 @@ export class TaskExecutor {
     work: WorkRecord,
     definition: TaskDefinition<unknown, unknown> | undefined,
     cause: unknown,
+    usageEvents: readonly TaskUsageEvent[],
   ): Promise<TaskExecutionOutcome> {
+    try {
+      await this.flushUsage(work.runId, usageEvents);
+    } catch (usageCause) {
+      cause = usageCause;
+    }
     const now = this.#now();
     const classified = classifyError(cause, { now });
     if (classified.category === 'cancelled') {
@@ -253,5 +273,27 @@ export class TaskExecutor {
     } finally {
       lease.release();
     }
+  }
+
+  private createUsageRecorder(events: TaskUsageEvent[]): TaskUsageRecorder | undefined {
+    if (!this.#usageRepository) return undefined;
+    return Object.freeze({
+      record: (input: TaskUsageEvent) => {
+        events.push(Object.freeze({ ...input }));
+      },
+    });
+  }
+
+  private async flushUsage(runId: WorkRecord['runId'], events: readonly TaskUsageEvent[]): Promise<void> {
+    if (!this.#usageRepository || events.length === 0) return;
+    await this.withSqliteWrite(() => {
+      for (const usage of events) {
+        this.#usageRepository?.record({
+          ...usage,
+          eventId: this.#idFactory.eventId(),
+          runId,
+        });
+      }
+    });
   }
 }

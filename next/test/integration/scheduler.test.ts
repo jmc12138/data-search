@@ -158,6 +158,7 @@ function setup(task: TaskDefinition<unknown, unknown>, now: () => Instant = () =
     scope,
     idFactory: identifiers,
     pools,
+    registry,
     now,
     leaseDurationMs: 5000,
     workerCount: 1,

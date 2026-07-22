@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { JsonValue } from '../domain/errors.js';
-import type { AttemptId, RunId, WorkId } from '../domain/ids.js';
+import type { AttemptId, Instant, RunId, WorkId } from '../domain/ids.js';
+import type { Money } from '../domain/money.js';
 
 export const RESOURCE_CLASSES = [
   'network-static',
@@ -21,11 +22,27 @@ export interface RetryPolicy {
   readonly jitterRatio: number;
 }
 
+export interface TaskUsageEvent {
+  readonly provider: string;
+  readonly providerRequestId: string;
+  readonly operation: string;
+  readonly inputUnits: number;
+  readonly outputUnits: number;
+  readonly amount: Money;
+  readonly occurredAt: Instant;
+  readonly metadata: JsonValue;
+}
+
+export interface TaskUsageRecorder {
+  record(input: TaskUsageEvent): void;
+}
+
 export interface TaskContext {
   readonly runId: RunId;
   readonly workId: WorkId;
   readonly attemptId: AttemptId;
   readonly signal: AbortSignal;
+  readonly usage?: TaskUsageRecorder;
 }
 
 export interface NewWorkItem {

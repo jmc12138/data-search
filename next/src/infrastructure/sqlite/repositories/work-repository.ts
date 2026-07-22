@@ -231,19 +231,30 @@ export class SqliteWorkRepository implements WorkRepository {
 
   claimNext(input: ClaimNextInput): WorkRecord | null {
     return this.writeTransaction(() => {
-      const row = this.database
-        .prepare<[string, string], WorkRow>(
-          `SELECT w.*
+      const baseQuery = `SELECT w.*
              FROM work_items w
              JOIN pipeline_runs r ON r.run_id = w.run_id
             WHERE w.run_id = ?
               AND r.status = 'running'
               AND w.status = 'pending'
-              AND (w.next_attempt_at IS NULL OR w.next_attempt_at <= ?)
+              AND (w.next_attempt_at IS NULL OR w.next_attempt_at <= ?)`;
+      const blockedTaskKinds = input.blockedTaskKinds ?? [];
+      const row = blockedTaskKinds.length === 0
+        ? this.database
+            .prepare<[string, string], WorkRow>(
+              `${baseQuery}
             ORDER BY w.priority DESC, w.created_at, w.work_id
             LIMIT 1`,
-        )
-        .get(input.runId, input.now);
+            )
+            .get(input.runId, input.now)
+        : this.database
+            .prepare<[string, string, ...string[]], WorkRow>(
+              `${baseQuery}
+              AND w.task_kind NOT IN (${blockedTaskKinds.map(() => '?').join(', ')})
+            ORDER BY w.priority DESC, w.created_at, w.work_id
+            LIMIT 1`,
+            )
+            .get(input.runId, input.now, ...blockedTaskKinds);
       if (!row) return null;
       const next = transitionWork(this.toState(row), {
         type: 'claim',

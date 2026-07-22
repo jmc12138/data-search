@@ -75,6 +75,7 @@ export interface ClaimNextInput {
   readonly eventId: EventId;
   readonly now: Instant;
   readonly leaseUntil: Instant;
+  readonly blockedTaskKinds?: readonly string[];
 }
 
 interface OwnedMutationInput {
