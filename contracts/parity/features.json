@@ -1,0 +1,572 @@
+[
+  {
+    "id": "cli.search",
+    "surface": "cli",
+    "legacyEntries": ["npm run dev", "npm run start", "src/cli.ts search"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["stdout"],
+    "sideEffects": ["network", "paid-api", "database-read"],
+    "evidence": ["cli.search.help", "cli.search.missing-query"]
+  },
+  {
+    "id": "cli.crawl-urls",
+    "surface": "cli",
+    "legacyEntries": ["npm run crawl", "src/cli.ts crawl-urls"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "url-file", "sqlite"],
+    "outputs": ["stdout", "sqlite", "artifact-directory"],
+    "sideEffects": ["network", "file-read", "file-write", "database-write"],
+    "evidence": ["cli.crawl-urls.help", "replay.crawl-urls.minimal"]
+  },
+  {
+    "id": "cli.expand",
+    "surface": "cli",
+    "legacyEntries": ["src/cli.ts expand"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["cli.expand.help", "replay.expand.minimal"]
+  },
+  {
+    "id": "cli.focus-crawl",
+    "surface": "cli",
+    "legacyEntries": ["npm run focus-crawl"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "seed-file", "sqlite"],
+    "outputs": ["stdout", "sqlite", "artifact-directory"],
+    "sideEffects": ["network", "file-read", "file-write", "database-write"],
+    "evidence": ["cli.focus-crawl.defaults", "test/crawl-focused.test.ts"]
+  },
+  {
+    "id": "cli.pipeline",
+    "surface": "cli",
+    "legacyEntries": ["npm run pipeline"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "seed-file", "sqlite"],
+    "outputs": ["stdout", "sqlite", "artifact-directory"],
+    "sideEffects": ["network", "paid-api", "file-read", "file-write", "database-write"],
+    "evidence": ["cli.pipeline.defaults", "replay.pipeline.minimal"]
+  },
+  {
+    "id": "cli.report",
+    "surface": "cli",
+    "legacyEntries": ["npm run report"],
+    "compatibility": "exact",
+    "inputs": ["argv", "sqlite"],
+    "outputs": ["stdout", "report-file"],
+    "sideEffects": ["database-read", "file-write"],
+    "evidence": ["cli.report.defaults", "test/report.test.ts"]
+  },
+  {
+    "id": "cli.extract",
+    "surface": "cli",
+    "legacyEntries": ["npm run extract"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["cli.extract.defaults", "test/extract.test.ts"]
+  },
+  {
+    "id": "cli.search-expand",
+    "surface": "cli",
+    "legacyEntries": ["npm run search-expand"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["cli.search-expand.defaults", "test/search-expand.test.ts"]
+  },
+  {
+    "id": "cli.score-candidates",
+    "surface": "cli",
+    "legacyEntries": ["npm run score-candidates"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["cli.score-candidates.defaults", "test/score-candidates.test.ts"]
+  },
+  {
+    "id": "cli.dashboard",
+    "surface": "cli",
+    "legacyEntries": ["npm run dashboard"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["http-server", "stdout"],
+    "sideEffects": ["network", "database-read", "process"],
+    "evidence": ["cli.dashboard.defaults", "test/dashboard.test.ts"]
+  },
+  {
+    "id": "cli.classify",
+    "surface": "cli",
+    "legacyEntries": ["npm run classify"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["cli.classify.defaults", "test/command-args.test.ts"]
+  },
+  {
+    "id": "cli.compare-labels",
+    "surface": "cli",
+    "legacyEntries": ["npm run compare-labels"],
+    "compatibility": "exact",
+    "inputs": ["argv", "sqlite"],
+    "outputs": ["stdout", "report-file"],
+    "sideEffects": ["database-read", "file-write"],
+    "evidence": ["cli.compare-labels.help", "test/compare-labels.test.ts"]
+  },
+  {
+    "id": "cli.dataset",
+    "surface": "cli",
+    "legacyEntries": ["npm run dataset"],
+    "compatibility": "exact",
+    "inputs": ["argv", "sqlite"],
+    "outputs": ["dataset-directory", "stdout"],
+    "sideEffects": ["database-read", "file-write"],
+    "evidence": ["cli.dataset.defaults", "test/build-dataset.test.ts"]
+  },
+  {
+    "id": "cli.probe",
+    "surface": "cli",
+    "legacyEntries": ["npm run probe"],
+    "compatibility": "exact",
+    "inputs": ["argv", "environment"],
+    "outputs": ["stdout"],
+    "sideEffects": ["network"],
+    "evidence": ["cli.probe.help", "replay.probe.minimal"]
+  },
+  {
+    "id": "ops.mig-check",
+    "surface": "ops",
+    "legacyEntries": ["src/mig-check.ts"],
+    "compatibility": "migration-only",
+    "inputs": ["sqlite"],
+    "outputs": ["stdout"],
+    "sideEffects": ["database-read"],
+    "evidence": ["ops.mig-check.source"]
+  },
+  {
+    "id": "ops.backfill-domains",
+    "surface": "ops",
+    "legacyEntries": ["src/backfill-domains.ts"],
+    "compatibility": "migration-only",
+    "inputs": ["sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["database-read", "database-write"],
+    "evidence": ["ops.backfill-domains.source"]
+  },
+  {
+    "id": "ops.canon-categories",
+    "surface": "ops",
+    "legacyEntries": ["src/canon-categories.ts"],
+    "compatibility": "migration-only",
+    "inputs": ["sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["database-read", "database-write"],
+    "evidence": ["ops.canon-categories.source"]
+  },
+  {
+    "id": "ops.gen-seeds",
+    "surface": "ops",
+    "legacyEntries": ["src/gen-seeds.ts"],
+    "compatibility": "migration-only",
+    "inputs": ["sqlite", "seed-file"],
+    "outputs": ["seed-file", "stdout"],
+    "sideEffects": ["database-read", "file-read", "file-write"],
+    "evidence": ["ops.gen-seeds.source"]
+  },
+  {
+    "id": "ops.domain-summaries",
+    "surface": "ops",
+    "legacyEntries": ["src/run-domain-summaries.ts"],
+    "compatibility": "migration-only",
+    "inputs": ["argv", "environment", "sqlite"],
+    "outputs": ["stdout", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["ops.domain-summaries.source", "replay.domain-summaries.minimal"]
+  },
+  {
+    "id": "ops.finalize-tmp",
+    "surface": "ops",
+    "legacyEntries": ["src/finalize-tmp.ts"],
+    "compatibility": "migration-only",
+    "inputs": ["temporary-files", "sqlite"],
+    "outputs": ["artifact-directory", "sqlite", "stdout"],
+    "sideEffects": ["file-read", "file-write", "database-read", "database-write"],
+    "evidence": ["ops.finalize-tmp.source"]
+  },
+  {
+    "id": "http.dashboard",
+    "surface": "http",
+    "legacyEntries": ["GET /", "GET /index.html"],
+    "compatibility": "exact",
+    "inputs": ["http-request"],
+    "outputs": ["html-response"],
+    "sideEffects": ["none"],
+    "evidence": ["http.dashboard.root", "http.dashboard.index"]
+  },
+  {
+    "id": "http.openai.models",
+    "surface": "http",
+    "legacyEntries": ["GET /v1/models"],
+    "compatibility": "exact",
+    "inputs": ["http-request"],
+    "outputs": ["json-response"],
+    "sideEffects": ["none"],
+    "evidence": ["http.openai.models.empty-db"]
+  },
+  {
+    "id": "http.openai.chat",
+    "surface": "http",
+    "legacyEntries": ["POST /v1/chat/completions"],
+    "compatibility": "exact",
+    "inputs": ["http-json", "sqlite"],
+    "outputs": ["json-response", "sse-response"],
+    "sideEffects": ["network", "paid-api", "database-read"],
+    "evidence": ["http.openai.chat.invalid-body", "replay.openai.chat.minimal"]
+  },
+  {
+    "id": "http.snapshot",
+    "surface": "http",
+    "legacyEntries": ["GET /api/snapshot"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.snapshot.empty-db"]
+  },
+  {
+    "id": "http.export",
+    "surface": "http",
+    "legacyEntries": ["GET /api/export"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["csv-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.export.invalid-type", "test/dashboard.test.ts"]
+  },
+  {
+    "id": "http.search",
+    "surface": "http",
+    "legacyEntries": ["GET /api/search"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["network", "paid-api", "database-read"],
+    "evidence": ["http.search.missing-query", "replay.search.minimal"]
+  },
+  {
+    "id": "http.search.stream",
+    "surface": "http",
+    "legacyEntries": ["GET /api/search/stream"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["sse-response"],
+    "sideEffects": ["network", "paid-api", "database-read"],
+    "evidence": ["http.search.stream.missing-query", "replay.search.stream.minimal"]
+  },
+  {
+    "id": "http.search.export",
+    "surface": "http",
+    "legacyEntries": ["GET /api/search/export"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response", "csv-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.search.export.empty-db"]
+  },
+  {
+    "id": "http.search.stats",
+    "surface": "http",
+    "legacyEntries": ["GET /api/search/stats"],
+    "compatibility": "exact",
+    "inputs": ["http-request", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.search.stats.empty-db"]
+  },
+  {
+    "id": "http.search.reindex",
+    "surface": "http",
+    "legacyEntries": ["POST /api/search/reindex"],
+    "compatibility": "exact",
+    "inputs": ["http-request", "authorization", "sqlite"],
+    "outputs": ["json-response", "sqlite"],
+    "sideEffects": ["database-read", "database-write", "process"],
+    "evidence": ["http.search.reindex.unauthorized"]
+  },
+  {
+    "id": "http.github.enrich",
+    "surface": "http",
+    "legacyEntries": ["POST /api/github/enrich"],
+    "compatibility": "exact",
+    "inputs": ["http-json", "authorization", "environment", "sqlite"],
+    "outputs": ["json-response", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write", "process"],
+    "evidence": ["http.github.enrich.unauthorized", "replay.github.enrich.minimal"]
+  },
+  {
+    "id": "http.github.read",
+    "surface": "http",
+    "legacyEntries": ["GET /api/github/status", "GET /api/github/list", "GET /api/github/get"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.github.status.empty-db", "http.github.list.empty-db", "http.github.get.missing-key"]
+  },
+  {
+    "id": "http.software.page",
+    "surface": "http",
+    "legacyEntries": ["GET /api/software/page"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.software.page.empty-db"]
+  },
+  {
+    "id": "http.protocol.page",
+    "surface": "http",
+    "legacyEntries": ["GET /api/protocol/page"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.protocol.page.empty-db"]
+  },
+  {
+    "id": "http.hardware.page",
+    "surface": "http",
+    "legacyEntries": ["GET /api/hardware/page"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.hardware.page.empty-db"]
+  },
+  {
+    "id": "http.domains",
+    "surface": "http",
+    "legacyEntries": ["GET /api/domains"],
+    "compatibility": "exact",
+    "inputs": ["http-request", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.domains.empty-db"]
+  },
+  {
+    "id": "http.timeseries",
+    "surface": "http",
+    "legacyEntries": ["GET /api/timeseries"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.timeseries.empty-db"]
+  },
+  {
+    "id": "http.domain-summary",
+    "surface": "http",
+    "legacyEntries": ["GET /api/domain-summary/status"],
+    "compatibility": "exact",
+    "inputs": ["http-request", "sqlite"],
+    "outputs": ["json-response"],
+    "sideEffects": ["database-read"],
+    "evidence": ["http.domain-summary.status.empty-db"]
+  },
+  {
+    "id": "http.protocol-summary",
+    "surface": "http",
+    "legacyEntries": ["POST /api/protocol/summarize", "GET /api/protocol/status", "GET /api/protocol/list", "GET /api/protocol/get"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "http-json", "authorization", "environment", "sqlite"],
+    "outputs": ["json-response", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write", "process"],
+    "evidence": ["http.protocol-summary.unauthorized", "http.protocol-summary.read.empty-db"]
+  },
+  {
+    "id": "http.aggregator-summary",
+    "surface": "http",
+    "legacyEntries": ["POST /api/aggregator/enrich", "GET /api/aggregator/status", "GET /api/aggregator/get"],
+    "compatibility": "exact",
+    "inputs": ["http-query", "http-json", "authorization", "environment", "sqlite"],
+    "outputs": ["json-response", "sqlite"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write", "process"],
+    "evidence": ["http.aggregator-summary.unauthorized", "http.aggregator-summary.read.empty-db"]
+  },
+  {
+    "id": "task.crawl",
+    "surface": "task",
+    "legacyEntries": ["src/crawl-focused.ts runFocusCrawl", "src/fetcher/index.ts fetchPage"],
+    "compatibility": "normalized",
+    "inputs": ["seed-url", "crawl-options", "sqlite"],
+    "outputs": ["page", "discovered-url", "artifact"],
+    "sideEffects": ["network", "file-write", "database-read", "database-write"],
+    "evidence": ["test/crawl-focused.test.ts", "replay.task.crawl.minimal"]
+  },
+  {
+    "id": "task.classify",
+    "surface": "task",
+    "legacyEntries": ["src/classify.ts", "src/crawl/classifier.ts makeClassifier"],
+    "compatibility": "normalized",
+    "inputs": ["document", "provider", "sqlite"],
+    "outputs": ["page-label", "domain-label"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["test/qwen-classifier.test.ts", "test/classification-rollup.test.ts"]
+  },
+  {
+    "id": "task.extract",
+    "surface": "task",
+    "legacyEntries": ["src/extraction/extractor.ts", "src/extract.ts"],
+    "compatibility": "normalized",
+    "inputs": ["document", "classification", "sqlite"],
+    "outputs": ["fact-batch", "relation-assertions"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["test/extraction.test.ts", "test/extract-feedback.test.ts"]
+  },
+  {
+    "id": "task.keyword-generate",
+    "surface": "task",
+    "legacyEntries": ["src/discovery/keyword-gen.ts keywordsForEntities"],
+    "compatibility": "normalized",
+    "inputs": ["created-entities"],
+    "outputs": ["search-keywords"],
+    "sideEffects": ["none"],
+    "evidence": ["test/discovery-stores.test.ts"]
+  },
+  {
+    "id": "task.search-expand",
+    "surface": "task",
+    "legacyEntries": ["src/search-expand.ts", "src/retriever/factory.ts"],
+    "compatibility": "normalized",
+    "inputs": ["search-keyword", "provider", "sqlite"],
+    "outputs": ["search-results", "candidate-urls"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["test/search-expand.test.ts", "test/serper.test.ts"]
+  },
+  {
+    "id": "task.candidate-score",
+    "surface": "task",
+    "legacyEntries": ["src/score-candidates.ts scoreBatch", "src/frontier/scorer.ts scoreCandidate"],
+    "compatibility": "normalized",
+    "inputs": ["candidate-urls", "scoring-policy", "sqlite"],
+    "outputs": ["scored-candidates"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["test/score-candidates.test.ts", "test/frontier-scorer.test.ts"]
+  },
+  {
+    "id": "task.github-enrich",
+    "surface": "task",
+    "legacyEntries": ["src/github/enrich.ts runGithubEnrich"],
+    "compatibility": "normalized",
+    "inputs": ["software-entity", "environment", "sqlite"],
+    "outputs": ["github-summary", "usage-events"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["test/github-enrich.test.ts", "replay.task.github-enrich.minimal"]
+  },
+  {
+    "id": "task.protocol-summarize",
+    "surface": "task",
+    "legacyEntries": ["src/protocol/summary.ts runProtocolSummarize"],
+    "compatibility": "normalized",
+    "inputs": ["protocol-entity", "environment", "sqlite"],
+    "outputs": ["protocol-summary", "usage-events"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["replay.task.protocol-summarize.minimal"]
+  },
+  {
+    "id": "task.aggregator-summarize",
+    "surface": "task",
+    "legacyEntries": ["src/aggregator/summary.ts runAggregatorSummarize"],
+    "compatibility": "normalized",
+    "inputs": ["aggregator-resource", "environment", "sqlite"],
+    "outputs": ["aggregator-summary", "usage-events"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["replay.task.aggregator-summarize.minimal"]
+  },
+  {
+    "id": "task.domain-summarize",
+    "surface": "task",
+    "legacyEntries": ["src/domain-summaries.ts runDomainSummarize"],
+    "compatibility": "normalized",
+    "inputs": ["entity-domain-pair", "environment", "sqlite"],
+    "outputs": ["domain-summary", "usage-events"],
+    "sideEffects": ["network", "paid-api", "database-read", "database-write"],
+    "evidence": ["replay.task.domain-summarize.minimal"]
+  },
+  {
+    "id": "task.index-rebuild",
+    "surface": "task",
+    "legacyEntries": ["src/search/store.ts rebuildFts", "src/search/store.ts rebuildVec"],
+    "compatibility": "normalized",
+    "inputs": ["documents", "sqlite"],
+    "outputs": ["fts-index", "vector-index"],
+    "sideEffects": ["file-read", "file-write", "database-read", "database-write", "process"],
+    "evidence": ["test/search-store.test.ts"]
+  },
+  {
+    "id": "training.dataset",
+    "surface": "training",
+    "legacyEntries": ["npm run dataset", "training/data.py"],
+    "compatibility": "exact",
+    "inputs": ["dataset-jsonl", "label-schema"],
+    "outputs": ["training-records"],
+    "sideEffects": ["file-read"],
+    "evidence": ["test/build-dataset.test.ts", "training/test_training.py"]
+  },
+  {
+    "id": "training.train",
+    "surface": "training",
+    "legacyEntries": ["python3 training/train.py"],
+    "compatibility": "exact",
+    "inputs": ["argv", "training-records", "model"],
+    "outputs": ["model-run", "metrics"],
+    "sideEffects": ["file-read", "file-write", "process"],
+    "evidence": ["training/test_training.py", "training.train.smoke"]
+  },
+  {
+    "id": "training.evaluate",
+    "surface": "training",
+    "legacyEntries": ["python3 training/evaluate_run.py"],
+    "compatibility": "exact",
+    "inputs": ["model-run", "evaluation-records"],
+    "outputs": ["metrics", "stdout"],
+    "sideEffects": ["file-read", "process"],
+    "evidence": ["training/test_training.py", "training.evaluate.smoke"]
+  },
+  {
+    "id": "training.predict",
+    "surface": "training",
+    "legacyEntries": ["python3 training/predict.py"],
+    "compatibility": "exact",
+    "inputs": ["model-run", "text-or-sqlite"],
+    "outputs": ["predictions", "sqlite"],
+    "sideEffects": ["file-read", "database-read", "database-write", "process"],
+    "evidence": ["training/test_training.py", "training.predict.smoke"]
+  },
+  {
+    "id": "training.serve",
+    "surface": "training",
+    "legacyEntries": ["python3 training/serve.py"],
+    "compatibility": "exact",
+    "inputs": ["model-run", "http-json"],
+    "outputs": ["http-server", "predictions"],
+    "sideEffects": ["network", "file-read", "process"],
+    "evidence": ["training.serve.contract"]
+  },
+  {
+    "id": "training.smoke-data",
+    "surface": "training",
+    "legacyEntries": ["python3 training/smoke_data.py"],
+    "compatibility": "exact",
+    "inputs": ["argv"],
+    "outputs": ["synthetic-dataset", "label-schema"],
+    "sideEffects": ["file-write"],
+    "evidence": ["training/test_training.py", "training.smoke-data.contract"]
+  }
+]

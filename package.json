@@ -21,6 +21,8 @@
     "classify": "tsx src/classify.ts",
     "compare-labels": "tsx src/compare-labels.ts",
     "dataset": "tsx src/build-dataset.ts",
+    "parity:features": "tsx tools/parity/feature-matrix.ts",
+    "test:parity": "vitest run test/parity-*.test.ts",
     "build": "tsc -p tsconfig.json && node -e \"require('fs').copyFileSync('src/storage/schema.sql','dist/storage/schema.sql')\"",
     "start": "node dist/cli.js",
     "test": "vitest run"
