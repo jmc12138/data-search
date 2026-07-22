@@ -229,7 +229,12 @@ function parseBaselineArgs(argv: string[]): BaselineArgs {
 
 function main(): void {
   const args = parseBaselineArgs(process.argv.slice(2));
-  const commit = requiredCommandOutput('git', ['rev-parse', 'HEAD']);
+  const commit = requiredCommandOutput('git', [
+    '-c',
+    `safe.directory=${repositoryRoot}`,
+    'rev-parse',
+    'HEAD',
+  ]);
   const checks = collectBaselineChecks(BASELINE_CHECKS, runCommand);
   const report = buildBaselineReport({
     commit,
