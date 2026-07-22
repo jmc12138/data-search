@@ -124,7 +124,7 @@ training.smoke-data
 
 **文件：** 无。
 
-- [ ] **Step 1：确认本地只包含计划文档改动**
+- [x] **Step 1：确认本地只包含计划文档改动**
 
 Run:
 
@@ -135,7 +135,7 @@ git diff -- docs/superpowers/plans
 
 Expected: `others/.ssh`、`ssh` 和根目录 `AGENTS.md` 不进入 staged diff；不读取其中的凭证内容。
 
-- [ ] **Step 2：确认远端 A 工作区状态**
+- [x] **Step 2：确认远端 A 工作区状态**
 
 Run:
 
@@ -149,7 +149,7 @@ Expected: 没有已修改或已暂存代码；当前已知的未跟踪 `AGENTS.m
 `docs/superpowers/plans/2026-07-22-full-refactor-master-plan.md` 和本文件；缺少任一文档说明尚未完成计划提交同步，
 此时不能开始 B。
 
-- [ ] **Step 3：在远端运行 A 基线验证**
+- [x] **Step 3：在远端运行 A 基线验证**
 
 Run:
 
@@ -161,7 +161,7 @@ ssh -p 2284 huanghao@202.38.68.70 `
 Expected: TypeScript 测试、typecheck、build 和 Python 测试全部 exit code 0；记录实际 test 数量，不把本地
 结果作为替代证据。
 
-- [ ] **Step 4：确认只复用现有容器**
+- [x] **Step 4：确认只复用现有容器**
 
 Run:
 
@@ -173,7 +173,7 @@ ssh -p 2284 huanghao@202.38.68.70 `
 Expected: `datasearch-dev` 的 `/app` 来源为 `/data/huanghao/datasearch/data-search`；没有
 `datasearch-next-dev`、`data-search-next-node_modules*` 或额外 worktree。B 后续直接写 `/app/next/`。
 
-- [ ] **Step 5：记录共用运行环境指纹**
+- [x] **Step 5：记录共用运行环境指纹**
 
 不重新安装依赖，只记录当前 A/B 共用环境和 lockfile：
 
@@ -185,7 +185,7 @@ ssh -p 2284 huanghao@202.38.68.70 `
 Expected: 输出稳定的 lockfile SHA-256、Node/npm/Python 版本，原生 `better-sqlite3` smoke 成功。Task 0.6
 把这些值写入基线报告；本步骤不执行 `npm install` 或 `npm ci`。
 
-- [ ] **Step 6：固定 A/B 目录和数据库边界**
+- [x] **Step 6：固定 A/B 目录和数据库边界**
 
 在主计划和 Phase 1 测试中固定以下规则：
 
@@ -209,7 +209,7 @@ scripts。B 首版不引入新的不兼容原生依赖。
 - Test: `test/parity-feature-matrix.test.ts`
 - Modify: `package.json`
 
-- [ ] **Step 1：写功能矩阵失败测试**
+- [x] **Step 1：写功能矩阵失败测试**
 
 测试必须断言三件事：固定 ID 集合完全一致、每个 ID 唯一、每个功能至少有一项证据；同时从
 `package.json` 提取所有直接运行 `src/*.ts` 的公共脚本，确保每个脚本至少被一个 `cli.*` 功能引用。
@@ -239,13 +239,13 @@ describe('A 功能矩阵', () => {
 });
 ```
 
-- [ ] **Step 2：运行测试确认失败**
+- [x] **Step 2：运行测试确认失败**
 
 Run: `npx vitest run test/parity-feature-matrix.test.ts`
 
 Expected: FAIL，原因是 `tools/parity/feature-matrix.ts` 尚不存在。
 
-- [ ] **Step 3：实现 schema、固定 ID 和 loader**
+- [x] **Step 3：实现 schema、固定 ID 和 loader**
 
 `feature-matrix.ts` 使用 Zod 严格校验，不允许未知字段：
 
@@ -289,14 +289,14 @@ export function loadFeatureMatrix(path = fileURLToPath(new URL('../../contracts/
 }
 ```
 
-- [ ] **Step 4：写入 `features.json`**
+- [x] **Step 4：写入 `features.json`**
 
 按“固定功能清单”逐项写入 57 个对象。CLI 的 `legacyEntries` 使用实际 `npm run <script>`，同一入口的
 `dev`、`start`、`crawl` 等别名放在同一数组；HTTP 使用 `<METHOD> <PATH>`；task 使用当前生产函数或表名；
 training 使用实际 Python 模块命令。每项 evidence
 必须引用 `cli-cases.json`、`http-cases.json`、现有测试名或 Phase 0 后续任务将创建的 replay case。
 
-- [ ] **Step 5：加入命令并验证**
+- [x] **Step 5：加入命令并验证**
 
 在 `package.json` 添加：
 
@@ -309,7 +309,7 @@ Run: `npx vitest run test/parity-feature-matrix.test.ts && npx tsc --noEmit`
 
 Expected: PASS，TypeScript exit code 0。
 
-- [ ] **Step 6：提交**
+- [x] **Step 6：提交**
 
 ```powershell
 git add contracts/parity/features.json tools/parity/feature-matrix.ts test/parity-feature-matrix.test.ts package.json
@@ -328,7 +328,7 @@ git commit -m "test: freeze legacy feature inventory"
 - Test: `test/parity-cli-contract.test.ts`
 - Test: `test/parity-http-contract.test.ts`
 
-- [ ] **Step 1：写 CLI contract 失败测试**
+- [x] **Step 1：写 CLI contract 失败测试**
 
 每个 `cli.*` 功能必须至少有一个正常 case 和一个错误/help case。具有导出 parser 的入口使用
 `kind: "parser"`；Commander 或顶层执行入口使用 `kind: "inspection"`，只检查 help/source 暴露的参数，
@@ -356,7 +356,7 @@ describe('A CLI contract', () => {
 });
 ```
 
-- [ ] **Step 2：写 HTTP 路由清单失败测试**
+- [x] **Step 2：写 HTTP 路由清单失败测试**
 
 `http-cases.json` 必须覆盖以下 method/path，根页面的 `/` 与 `/index.html` 分开记录：
 
@@ -402,7 +402,7 @@ contract 未同步就失败。每个 case 的 expected 必须是以下两种之�
 { "status": 200, "contentType": "text/event-stream", "events": ["meta", "delta", "done", "error"] }
 ```
 
-- [ ] **Step 3：运行测试确认失败**
+- [x] **Step 3：运行测试确认失败**
 
 Run:
 
@@ -412,7 +412,7 @@ npx vitest run test/parity-cli-contract.test.ts test/parity-http-contract.test.t
 
 Expected: FAIL，原因是 contract loader 尚不存在。
 
-- [ ] **Step 4：实现 CLI runner**
+- [x] **Step 4：实现 CLI runner**
 
 `cli-contract.ts` 用 Zod 读取以下联合类型。`parser` 动态导入模块并比较返回对象或错误文本；
 `inspection` 只读取已提交源码或执行 `--help`，并要求所有 `contains` 字符串存在。禁止 shell 字符串拼接，
@@ -440,14 +440,14 @@ const InspectionCase = z.object({
 非法 format、非法 port、非法 threshold。`src/cli.ts` 的三个 Commander 子命令和其他顶层入口使用 inspection
 case 冻结命令名与 flags。
 
-- [ ] **Step 5：实现 HTTP runner**
+- [x] **Step 5：实现 HTTP runner**
 
 `http-contract.ts` 复用 `applySchema` 和 `handleRequest`，为每个 case 创建新的内存数据库和可等待的
 fake response。只执行三类离线路径：空库读请求、缺少必要参数的 400、设置临时 `ADMIN_TOKEN` 后缺
 Authorization 的 401；会启动付费后台动作的正常 POST 只验证 401，不发送授权 token。响应规范化时删除
 时间戳、随机 ID 和文件名日期，但保留 status、content-type、JSON 顶层 key 或 SSE event 名。
 
-- [ ] **Step 6：写入完整 contract 数据并验证**
+- [x] **Step 6：写入完整 contract 数据并验证**
 
 Run:
 
@@ -459,7 +459,7 @@ npx tsc --noEmit
 
 Expected: 全部 PASS；测试输出中不出现 provider host，也没有网络请求。
 
-- [ ] **Step 7：提交**
+- [x] **Step 7：提交**
 
 ```powershell
 git add contracts/parity/cli-cases.json contracts/parity/http-cases.json tools/parity/cli-contract.ts tools/parity/http-contract.ts test/parity-cli-contract.test.ts test/parity-http-contract.test.ts
@@ -476,7 +476,7 @@ git commit -m "test: freeze legacy cli and http contracts"
 - Test: `test/parity-db-snapshot.test.ts`
 - Modify: `package.json`
 
-- [ ] **Step 1：写 WAL 活动时的失败测试**
+- [x] **Step 1：写 WAL 活动时的失败测试**
 
 测试创建临时文件数据库，启用 WAL，在一个连接提交第一行并保持连接打开；执行 backup 后再向源库写入
 第二行。断言备份只包含 backup 完成时的一致状态、`PRAGMA integrity_check` 为 `ok`、源库没有发生 schema
@@ -502,13 +502,13 @@ it('在 WAL 活动时生成一致且只读的副本', async () => {
 });
 ```
 
-- [ ] **Step 2：运行测试确认失败**
+- [x] **Step 2：运行测试确认失败**
 
 Run: `npx vitest run test/parity-db-snapshot.test.ts`
 
 Expected: FAIL，原因是 `backupDatabase` 尚不存在。
 
-- [ ] **Step 3：实现 online backup**
+- [x] **Step 3：实现 online backup**
 
 ```ts
 export async function backupDatabase(sourcePath: string, destinationPath: string): Promise<void> {
@@ -526,7 +526,7 @@ export async function backupDatabase(sourcePath: string, destinationPath: string
 
 CLI 参数固定为 `--source <path> --out <path>`，缺参数、同路径或目标已存在时 exit code 1，绝不自动覆盖。
 
-- [ ] **Step 4：实现确定性 manifest**
+- [x] **Step 4：实现确定性 manifest**
 
 `db-manifest.ts` 必须：
 
@@ -549,7 +549,7 @@ export interface DatabaseManifest {
 }
 ```
 
-- [ ] **Step 5：验证可重复性和加入脚本**
+- [x] **Step 5：验证可重复性和加入脚本**
 
 在 `package.json` 添加：
 
@@ -568,7 +568,7 @@ npx tsc --noEmit
 Expected: 同一副本连续生成两次 manifest 完全相等；改变任意单元格后只有对应表 hash 和 database hash
 变化；全部 PASS。
 
-- [ ] **Step 6：提交**
+- [x] **Step 6：提交**
 
 ```powershell
 git add tools/parity/backup-db.ts tools/parity/db-manifest.ts test/parity-db-snapshot.test.ts package.json
@@ -585,7 +585,7 @@ git commit -m "test: add deterministic sqlite baseline snapshots"
 - Test: `test/parity-provider-replay.test.ts`
 - Modify: `.gitignore`
 
-- [ ] **Step 1：写 replay 和凭证扫描失败测试**
+- [x] **Step 1：写 replay 和凭证扫描失败测试**
 
 固定 provider 集合为 `http|llm|search|github|qwen`，每个 provider 必须有
 `success|rate-limit|server-error|timeout|malformed-json` 五种场景。测试同时扫描 manifest 的 key 与 value，
@@ -603,13 +603,13 @@ for (const provider of providers) {
 expect(scanFixtureSecrets(fixtures)).toEqual([]);
 ```
 
-- [ ] **Step 2：运行测试确认失败**
+- [x] **Step 2：运行测试确认失败**
 
 Run: `npx vitest run test/parity-provider-replay.test.ts`
 
 Expected: FAIL，原因是 fixture manifest 和 replay loader 尚不存在。
 
-- [ ] **Step 3：定义合成 fixture**
+- [x] **Step 3：定义合成 fixture**
 
 每条记录使用如下结构，body 只包含 `.test` 域名和人工合成文本：
 
@@ -636,7 +636,7 @@ Expected: FAIL，原因是 fixture manifest 和 replay loader 尚不存在。
 为 200、bodyText 为不完整 JSON。request signature 只保留 method、规范化 URL、body hash，不保存 headers
 和原始 prompt。
 
-- [ ] **Step 4：实现 replay fetch**
+- [x] **Step 4：实现 replay fetch**
 
 ```ts
 export function createReplayFetch(fixtures: ReplayFixture[]): typeof fetch {
@@ -658,7 +658,7 @@ export function createReplayFetch(fixtures: ReplayFixture[]): typeof fetch {
 `requestSignature` 删除 query 中的 `key|token|secret|authorization`，其余 query 参数按 key/value 排序；
 JSON body 递归删除同名敏感字段并稳定排序后再 hash。任何未命中 fixture 都直接失败，不回退真实网络。
 
-- [ ] **Step 5：忽略运行期录制目录并验证**
+- [x] **Step 5：忽略运行期录制目录并验证**
 
 在 `.gitignore` 增加：
 
@@ -678,7 +678,7 @@ npx tsc --noEmit
 Expected: 25 个 provider/scenario 组合全部可回放；timeout 可取消；测试中把疑似 token 注入任意字段时会
 得到明确扫描结果；全部 PASS。
 
-- [ ] **Step 6：提交**
+- [x] **Step 6：提交**
 
 ```powershell
 git add contracts/parity/provider-fixtures/manifest.json tools/parity/replay.ts test/parity-provider-replay.test.ts .gitignore
@@ -694,7 +694,7 @@ git commit -m "test: add sanitized provider replay fixtures"
 - Test: `test/parity-baseline.test.ts`
 - Modify: `package.json`
 
-- [ ] **Step 1：写报告聚合失败测试**
+- [x] **Step 1：写报告聚合失败测试**
 
 测试向 `buildBaselineReport` 注入 fake command runner，断言报告包含 commit、环境、contract hash、数据库
 manifest hash、每条命令的 exit code 和耗时；任一命令失败时 `passed` 必须为 false。
@@ -712,13 +712,13 @@ expect(buildBaselineReport(input)).toEqual({
 });
 ```
 
-- [ ] **Step 2：运行测试确认失败**
+- [x] **Step 2：运行测试确认失败**
 
 Run: `npx vitest run test/parity-baseline.test.ts`
 
 Expected: FAIL，原因是 `buildBaselineReport` 尚不存在。
 
-- [ ] **Step 3：实现基线 runner**
+- [x] **Step 3：实现基线 runner**
 
 实际 runner 顺序执行以下命令并记录结果，不能因第一项失败而跳过后续证据收集：
 
@@ -728,7 +728,7 @@ export const BASELINE_CHECKS = [
   ['typescript-typecheck', 'npx', ['tsc', '--noEmit']],
   ['typescript-build', 'npm', ['run', 'build']],
   ['python-tests', 'python3', ['-m', 'unittest', 'discover', '-s', 'training', '-p', 'test_*.py', '-v']],
-  ['parity-tests', 'npx', ['vitest', 'run', 'test/parity-*.test.ts']],
+  ['parity-tests', 'npx', ['vitest', 'run', 'test/parity-']],
 ] as const;
 ```
 
@@ -736,7 +736,7 @@ export const BASELINE_CHECKS = [
 末尾 40 行并先经过密钥/私网 IP 脱敏。输出路径为
 `data/parity/baseline-<commit前12位>.json`，文件已由 Task 0.5 的 `.gitignore` 排除。
 
-- [ ] **Step 4：加入脚本并执行单测**
+- [x] **Step 4：加入脚本并执行单测**
 
 在 `package.json` 添加：
 
@@ -753,7 +753,7 @@ npx tsc --noEmit
 
 Expected: PASS。
 
-- [ ] **Step 5：在现有远端容器生成正式 A 基线报告**
+- [x] **Step 5：在现有远端容器生成正式 A 基线报告**
 
 先从 A 的 online backup 生成 manifest，再运行报告：
 
@@ -765,7 +765,7 @@ ssh -p 2284 huanghao@202.38.68.70 `
 Expected: exit code 0，报告 `passed: true`，报告 commit 与 `git rev-parse HEAD` 一致。源数据库的 mtime、
 size 和 manifest 在操作前后不变；若实际数据库路径不是 `data/crawl.db`，只替换 `--source` 的已确认路径。
 
-- [ ] **Step 6：checkpoint 自检**
+- [x] **Step 6：checkpoint 自检**
 
 Run:
 
@@ -778,7 +778,7 @@ git status --short
 Expected: 扫描无结果，diff check 无错误，`data/parity/` 不出现在 status 中，用户未跟踪的 `AGENTS.md`
 仍未提交。
 
-- [ ] **Step 7：提交**
+- [x] **Step 7：提交**
 
 ```powershell
 git add tools/parity/baseline.ts test/parity-baseline.test.ts package.json
@@ -788,14 +788,14 @@ git commit -m "test: generate auditable legacy baseline report"
 
 ## 9. Checkpoint 0 验收
 
-- [ ] `features.json` 精确覆盖固定功能清单，所有 evidence 均可解析。
-- [ ] CLI contract 覆盖全部公共脚本的正常与错误/help 表面。
-- [ ] HTTP contract 与 `src/server.ts` 的 28 个 method/path 精确一致。
-- [ ] provider replay 共 25 种组合，零网络、可取消且通过凭证扫描。
-- [ ] SQLite online backup 在 WAL 活动时一致，manifest 连续两次相同。
-- [ ] 远端 TypeScript 测试、typecheck、build、Python 测试和 parity tests 全部通过。
-- [ ] 基线报告绑定 A commit 和所有 contract/database hash。
-- [ ] A 与 B 目录未互相导入、未写同一数据库、未提交真实数据或凭证。
+- [x] `features.json` 精确覆盖固定功能清单，所有 evidence 均可解析。
+- [x] CLI contract 覆盖全部公共脚本的正常与错误/help 表面。
+- [x] HTTP contract 与 `src/server.ts` 的 28 个 method/path 精确一致。
+- [x] provider replay 共 25 种组合，零网络、可取消且通过凭证扫描。
+- [x] SQLite online backup 在 WAL 活动时一致，manifest 连续两次相同。
+- [x] 远端 TypeScript 测试、typecheck、build、Python 测试和 parity tests 全部通过。
+- [x] 基线报告绑定 A commit 和所有 contract/database hash。
+- [x] A 与 B 目录未互相导入、未写同一数据库、未提交真实数据或凭证。
 
 通过本 checkpoint 后，更新主计划的阶段 0 为 `completed`，将阶段 1 标为 `in_progress`；不得提前迁移
 业务模块，也不得修改 main 的默认运行入口。

@@ -270,12 +270,12 @@ hash、数据库 manifest hash 以及每项验证 exit code/耗时的报告；�
 
 ### Checkpoint 0：A 基线可执行
 
-- [ ] 功能矩阵没有未登记入口。
-- [ ] CLI/HTTP contract tests 通过。
-- [ ] 数据库 online backup 和 manifest 可重复生成。
-- [ ] provider replay 不访问网络且不包含密钥。
-- [ ] 基线报告绑定当前 commit 和全部 contract hash。
-- [ ] `npm test`、`npx tsc --noEmit`、`npm run build` 通过。
+- [x] 功能矩阵没有未登记入口。
+- [x] CLI/HTTP contract tests 通过。
+- [x] 数据库 online backup 和 manifest 可重复生成。
+- [x] provider replay 不访问网络且不包含密钥。
+- [x] 基线报告绑定当前 commit 和全部 contract hash。
+- [x] `npm test`、`npx tsc --noEmit`、`npm run build` 通过。
 
 ## 5. 阶段 1：B contract、domain 和扩展注册
 
@@ -753,8 +753,8 @@ provenance。
 
 | 阶段 | 状态 | 完成证据 |
 |---|---|---|
-| 0 A 基线 | pending | feature matrix、contract、snapshot、replay |
-| 1 B 骨架 | pending | build、boundary、domain、extension tests |
+| 0 A 基线 | completed | 57 项 feature、76 项 parity、online backup、PASS baseline report |
+| 1 B 骨架 | in_progress | build、boundary、domain、extension tests |
 | 2 数据层 | pending | migration、repository、crash tests |
 | 3 Runtime | pending | scheduler、lease、budget、failure tests |
 | 4 模块迁移 | pending | 完整离线 replay |
