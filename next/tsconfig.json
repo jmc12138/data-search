@@ -1,11 +1,10 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": "../dist-next",
-    "declaration": true,
-    "sourceMap": true
+    "noEmit": true
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["../node_modules", "../dist", "../dist-next", "test"]
+  "include": ["src/**/*.ts", "test/**/*.ts"],
+  "exclude": ["../node_modules", "../dist", "../dist-next"]
 }
