@@ -1,0 +1,402 @@
+[
+  {
+    "id": "http.success",
+    "provider": "http",
+    "scenario": "success",
+    "request": {
+      "method": "POST",
+      "url": "https://http-provider.test/fetch?scenario=success",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"http\",\"ok\":true,\"url\":\"https://public-example.test/page\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "http.rate-limit",
+    "provider": "http",
+    "scenario": "rate-limit",
+    "request": {
+      "method": "POST",
+      "url": "https://http-provider.test/fetch?scenario=rate-limit",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 429,
+      "headers": { "content-type": "application/json", "retry-after": "2" },
+      "bodyText": "{\"error\":\"rate limited\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "http.server-error",
+    "provider": "http",
+    "scenario": "server-error",
+    "request": {
+      "method": "POST",
+      "url": "https://http-provider.test/fetch?scenario=server-error",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 503,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"error\":\"synthetic server error\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "http.timeout",
+    "provider": "http",
+    "scenario": "timeout",
+    "request": {
+      "method": "POST",
+      "url": "https://http-provider.test/fetch?scenario=timeout",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"http\",\"ok\":true}",
+      "delayMs": 60000
+    }
+  },
+  {
+    "id": "http.malformed-json",
+    "provider": "http",
+    "scenario": "malformed-json",
+    "request": {
+      "method": "POST",
+      "url": "https://http-provider.test/fetch?scenario=malformed-json",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"http\"",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "llm.success",
+    "provider": "llm",
+    "scenario": "success",
+    "request": {
+      "method": "POST",
+      "url": "https://llm-provider.test/complete?scenario=success",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"llm\",\"ok\":true,\"text\":\"synthetic answer\",\"usage\":{\"input\":10,\"output\":4}}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "llm.rate-limit",
+    "provider": "llm",
+    "scenario": "rate-limit",
+    "request": {
+      "method": "POST",
+      "url": "https://llm-provider.test/complete?scenario=rate-limit",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 429,
+      "headers": { "content-type": "application/json", "retry-after": "2" },
+      "bodyText": "{\"error\":\"rate limited\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "llm.server-error",
+    "provider": "llm",
+    "scenario": "server-error",
+    "request": {
+      "method": "POST",
+      "url": "https://llm-provider.test/complete?scenario=server-error",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 503,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"error\":\"synthetic server error\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "llm.timeout",
+    "provider": "llm",
+    "scenario": "timeout",
+    "request": {
+      "method": "POST",
+      "url": "https://llm-provider.test/complete?scenario=timeout",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"llm\",\"ok\":true}",
+      "delayMs": 60000
+    }
+  },
+  {
+    "id": "llm.malformed-json",
+    "provider": "llm",
+    "scenario": "malformed-json",
+    "request": {
+      "method": "POST",
+      "url": "https://llm-provider.test/complete?scenario=malformed-json",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"llm\"",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "search.success",
+    "provider": "search",
+    "scenario": "success",
+    "request": {
+      "method": "POST",
+      "url": "https://search-provider.test/query?scenario=success",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"search\",\"ok\":true,\"results\":[{\"title\":\"Synthetic result\",\"url\":\"https://result.test/page\"}]}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "search.rate-limit",
+    "provider": "search",
+    "scenario": "rate-limit",
+    "request": {
+      "method": "POST",
+      "url": "https://search-provider.test/query?scenario=rate-limit",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 429,
+      "headers": { "content-type": "application/json", "retry-after": "2" },
+      "bodyText": "{\"error\":\"rate limited\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "search.server-error",
+    "provider": "search",
+    "scenario": "server-error",
+    "request": {
+      "method": "POST",
+      "url": "https://search-provider.test/query?scenario=server-error",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 503,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"error\":\"synthetic server error\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "search.timeout",
+    "provider": "search",
+    "scenario": "timeout",
+    "request": {
+      "method": "POST",
+      "url": "https://search-provider.test/query?scenario=timeout",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"search\",\"ok\":true}",
+      "delayMs": 60000
+    }
+  },
+  {
+    "id": "search.malformed-json",
+    "provider": "search",
+    "scenario": "malformed-json",
+    "request": {
+      "method": "POST",
+      "url": "https://search-provider.test/query?scenario=malformed-json",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"search\"",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "github.success",
+    "provider": "github",
+    "scenario": "success",
+    "request": {
+      "method": "POST",
+      "url": "https://github-provider.test/repository?scenario=success",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"github\",\"ok\":true,\"repository\":\"synthetic/project\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "github.rate-limit",
+    "provider": "github",
+    "scenario": "rate-limit",
+    "request": {
+      "method": "POST",
+      "url": "https://github-provider.test/repository?scenario=rate-limit",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 429,
+      "headers": { "content-type": "application/json", "retry-after": "2" },
+      "bodyText": "{\"error\":\"rate limited\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "github.server-error",
+    "provider": "github",
+    "scenario": "server-error",
+    "request": {
+      "method": "POST",
+      "url": "https://github-provider.test/repository?scenario=server-error",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 503,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"error\":\"synthetic server error\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "github.timeout",
+    "provider": "github",
+    "scenario": "timeout",
+    "request": {
+      "method": "POST",
+      "url": "https://github-provider.test/repository?scenario=timeout",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"github\",\"ok\":true}",
+      "delayMs": 60000
+    }
+  },
+  {
+    "id": "github.malformed-json",
+    "provider": "github",
+    "scenario": "malformed-json",
+    "request": {
+      "method": "POST",
+      "url": "https://github-provider.test/repository?scenario=malformed-json",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"github\"",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "qwen.success",
+    "provider": "qwen",
+    "scenario": "success",
+    "request": {
+      "method": "POST",
+      "url": "https://qwen-provider.test/classify?scenario=success",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"qwen\",\"ok\":true,\"label\":{\"is_asset\":false,\"is_discovery\":true}}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "qwen.rate-limit",
+    "provider": "qwen",
+    "scenario": "rate-limit",
+    "request": {
+      "method": "POST",
+      "url": "https://qwen-provider.test/classify?scenario=rate-limit",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 429,
+      "headers": { "content-type": "application/json", "retry-after": "2" },
+      "bodyText": "{\"error\":\"rate limited\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "qwen.server-error",
+    "provider": "qwen",
+    "scenario": "server-error",
+    "request": {
+      "method": "POST",
+      "url": "https://qwen-provider.test/classify?scenario=server-error",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 503,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"error\":\"synthetic server error\"}",
+      "delayMs": 0
+    }
+  },
+  {
+    "id": "qwen.timeout",
+    "provider": "qwen",
+    "scenario": "timeout",
+    "request": {
+      "method": "POST",
+      "url": "https://qwen-provider.test/classify?scenario=timeout",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"qwen\",\"ok\":true}",
+      "delayMs": 60000
+    }
+  },
+  {
+    "id": "qwen.malformed-json",
+    "provider": "qwen",
+    "scenario": "malformed-json",
+    "request": {
+      "method": "POST",
+      "url": "https://qwen-provider.test/classify?scenario=malformed-json",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "response": {
+      "status": 200,
+      "headers": { "content-type": "application/json" },
+      "bodyText": "{\"provider\":\"qwen\"",
+      "delayMs": 0
+    }
+  }
+]

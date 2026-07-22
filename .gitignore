@@ -29,3 +29,7 @@ __pycache__/
 *.gguf
 *.onnx
 .env.bak.*
+
+# A/B 对照运行产物；只提交 contracts/parity 下的人工合成固件
+data/parity/
+contracts/parity/provider-fixtures/recorded-private/
