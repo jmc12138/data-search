@@ -143,6 +143,46 @@ describe('任务状态机', () => {
     });
   });
 
+  it('只有当前 owner 可以在 lease 有效期内向后续租', () => {
+    const processing = claim(createPendingWorkState({ readyAt: T0 }));
+
+    expectAppError(
+      () =>
+        transitionWork(processing, {
+          type: 'renew-lease',
+          owner: 'worker-b',
+          now: T1,
+          leaseUntil: T10,
+        }),
+      'WORK_LEASE_OWNER_MISMATCH',
+    );
+    expectAppError(
+      () =>
+        transitionWork(processing, {
+          type: 'renew-lease',
+          owner: 'worker-a',
+          now: T1,
+          leaseUntil: T2,
+        }),
+      'WORK_LEASE_NOT_EXTENDED',
+    );
+
+    const renewed = transitionWork(processing, {
+      type: 'renew-lease',
+      owner: 'worker-a',
+      now: T1,
+      leaseUntil: T10,
+    });
+    expect(renewed).toMatchObject({
+      status: 'processing',
+      attemptId: ATTEMPT_1,
+      leaseOwner: 'worker-a',
+      leaseUntil: T10,
+      startedAt: T0,
+      attemptCount: 1,
+    });
+  });
+
   it('terminal state 拒绝重复完成和 cancelled 后重试', () => {
     const processing = claim(createPendingWorkState({ readyAt: T0 }));
     const succeeded = transitionWork(processing, {

@@ -75,6 +75,12 @@ export type WorkEvent =
       readonly resultRef: string | null;
     }
   | {
+      readonly type: 'renew-lease';
+      readonly owner: string;
+      readonly now: Instant;
+      readonly leaseUntil: Instant;
+    }
+  | {
       readonly type: 'retry';
       readonly owner: string;
       readonly now: Instant;
@@ -211,6 +217,22 @@ export function transitionWork(state: WorkState, event: WorkEvent): WorkState {
         attemptCount: processing.attemptCount,
         finishedAt: event.now,
         resultRef: event.resultRef,
+      });
+    }
+    case 'renew-lease': {
+      const processing = requireProcessing(state, event);
+      requireActiveOwner(processing, event);
+      if (compareInstants(event.leaseUntil, processing.leaseUntil) <= 0) {
+        transitionError(
+          'WORK_LEASE_NOT_EXTENDED',
+          '新 leaseUntil 必须晚于当前 leaseUntil',
+          state,
+          event,
+        );
+      }
+      return freezeState({
+        ...processing,
+        leaseUntil: event.leaseUntil,
       });
     }
     case 'retry': {
