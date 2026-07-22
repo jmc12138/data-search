@@ -28,7 +28,7 @@
     "test:parity": "vitest run test/parity-*.test.ts",
     "test:next": "vitest run --config next/vitest.config.ts",
     "typecheck:next": "tsc -p next/tsconfig.json --noEmit",
-    "build:next": "tsc -p next/tsconfig.build.json",
+    "build:next": "tsc -p next/tsconfig.build.json && node -e \"require('fs').cpSync('next/src/infrastructure/sqlite/migrations','dist-next/infrastructure/sqlite/migrations',{recursive:true})\"",
     "build": "tsc -p tsconfig.json && node -e \"require('fs').copyFileSync('src/storage/schema.sql','dist/storage/schema.sql')\"",
     "start": "node dist/cli.js",
     "test": "vitest run"
