@@ -4,7 +4,7 @@
 > 分批实施；只有用户明确要求代理并行时，才使用 `subagent-driven-development`。每完成一个
 > 任务都要更新本计划中的 checkbox、运行验证并创建原子提交。
 
-**目标：** 在开发期间保留 A 作为可运行基准，在隔离的 B 工程中建立可扩展的通用资源接入
+**目标：** 在开发期间保留 A 作为可运行基准，在同一仓库的 `next/` 中建立可扩展的通用资源接入
 平台；A/B 功能和数据验证一致后一次切换，最终删除 A 的工作区代码。
 
 **架构：** B 使用模块化单体、SQLite、统一任务引擎和
@@ -20,16 +20,19 @@ Transformers.js、Python、PyTorch、Accelerate、SQLite WAL。
 
 ## 1. 执行约束
 
-### 1.1 分支和工作区
+### 1.1 目录和运行环境
 
-- A 的远端运行基线保留在 `/data/huanghao/datasearch/data-search` 的 `main`；本地
-  `C:\code\data-search` 用于文档审阅和同步。
-- B 使用分支 `refactor/next-architecture` 和远端工作区
-  `/data/huanghao/datasearch/data-search-next`。
-- B 使用独立容器 `datasearch-next-dev` 和独立 `node_modules` volume；不得用只挂载 A 的
-  `datasearch-dev:/app` 验证 B。
-- 需要本地审阅时，使用 `C:\code\data-search-next` 作为 B 的同步镜像，不能用本地结果替代远端验证。
-- 文档可以从 B 分支合回 main；B 未通过切换门禁前，main 的默认运行入口不指向 B。
+- 远端唯一开发工作区为 `/data/huanghao/datasearch/data-search`，由现有 `datasearch-dev` 挂载到
+  `/app`；本地 `C:\code\data-search` 用于文档审阅和同步。
+- A 保留在 `src/` 和 `test/`，B 新建在 `next/src/` 和 `next/test/`；开发期不创建额外 worktree、
+  Docker 容器或 `node_modules` volume。
+- A/B 共用现有 Node、Python、`package-lock.json` 和 `node_modules`。B 首版优先使用已有依赖；任何共享
+  依赖变更必须同时通过 A/B 全量门禁。
+- B 使用独立 `tsconfig`、Vitest config、`:next` scripts 和 `dist-next/`，不得改变 A 的默认入口或
+  `dist/` 产物。
+- A/B 使用不同数据库：A 保持当前配置，B 默认写 `data/next/`；对照只使用 `data/parity/` 中的副本。
+- 只有 B 确实需要与 A 不兼容的原生依赖版本时，才另行设计固定镜像；不能提前为假设性冲突配置环境。
+- 原“固定开发依赖镜像 Phase 0.0”不再执行；其必要信息缩减为 Task 0.1 的共用环境指纹。
 - 不提交 `others/.ssh`、`ssh`、`.env`、数据库、录制的密钥或真实私密数据。
 
 ### 1.2 开发纪律
@@ -45,21 +48,25 @@ Transformers.js、Python、PyTorch、Accelerate、SQLite WAL。
 ### 1.3 通用验证命令
 
 ```powershell
-# A
-npm test
-npx tsc --noEmit
-npm run build
+# A，始终在远端现有容器执行
+ssh -p 2284 huanghao@202.38.68.70 `
+  'docker exec -w /app datasearch-dev npm test'
+ssh -p 2284 huanghao@202.38.68.70 `
+  'docker exec -w /app datasearch-dev npx tsc --noEmit'
+ssh -p 2284 huanghao@202.38.68.70 `
+  'docker exec -w /app datasearch-dev npm run build'
 
-# B，阶段 1 建立后在远端 datasearch-next-dev 中可用
+# B，阶段 1 建立后在同一容器执行
 ssh -p 2284 huanghao@202.38.68.70 `
-  'docker exec -w /app datasearch-next-dev npm run test:next'
+  'docker exec -w /app datasearch-dev npm run test:next'
 ssh -p 2284 huanghao@202.38.68.70 `
-  'docker exec -w /app datasearch-next-dev npm run typecheck:next'
+  'docker exec -w /app datasearch-dev npm run typecheck:next'
 ssh -p 2284 huanghao@202.38.68.70 `
-  'docker exec -w /app datasearch-next-dev npm run build:next'
+  'docker exec -w /app datasearch-dev npm run build:next'
 
 # A/B 对照，阶段 7 建立后可用
-npm run parity
+ssh -p 2284 huanghao@202.38.68.70 `
+  'docker exec -w /app datasearch-dev npm run parity'
 ```
 
 远端验证：
@@ -182,12 +189,12 @@ tools/parity/
 详细步骤见
 [`2026-07-22-refactor-phase-0-baseline.md`](2026-07-22-refactor-phase-0-baseline.md)。
 
-### Task 0.1：创建隔离分支和工作区
+### Task 0.1：确认共用容器和目录隔离基线
 
-**产物：** `refactor/next-architecture`、`/data/huanghao/datasearch/data-search-next`、
-`datasearch-next-dev`。
+**产物：** 现有 `datasearch-dev:/app` 的环境指纹、A 基线结果、A/B 目录与数据库隔离规则。
 
-**验收：** A/B 工作区 HEAD 相同；A 全量测试和构建通过；B 工作区没有未跟踪凭证。
+**验收：** A 的 303 项 TypeScript 测试、typecheck、build 和 24 项 Python 测试通过；没有额外 B 容器、
+volume 或 worktree；后续 B 只写 `next/`、`dist-next/`、`data/next/` 和 `data/parity/`。
 
 **依赖：** 无。
 
@@ -280,8 +287,10 @@ hash、数据库 manifest hash 以及每项验证 exit code/耗时的报告；�
 - Create: `next/vitest.config.ts`
 - Create: `next/test/smoke.test.ts`
 - Modify: `package.json`
+- Modify: `.gitignore`
 
-**验收：** `test:next`、`typecheck:next`、`build:next` 可独立运行；B 不编译 A 的 `src/`。
+**验收：** `test:next`、`typecheck:next`、`build:next` 可独立运行；B 不编译 A 的 `src/`，输出只进入
+已忽略的 `dist-next/`，A 的 `dist/` 和默认 scripts 不变。
 
 **依赖：** Checkpoint 0。
 

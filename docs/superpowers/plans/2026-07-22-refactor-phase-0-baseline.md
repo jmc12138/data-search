@@ -120,7 +120,7 @@ training.smoke-data
 `exact|normalized|migration-only`。A/B 正式切换报告中，`migration-only` 项必须明确映射到 B 的替代入口，
 不能直接视为相等。
 
-## 3. Task 0.1：建立远端隔离工作区并记录 A 基线
+## 3. Task 0.1：确认共用容器和目录隔离基线
 
 **文件：** 无。
 
@@ -144,10 +144,10 @@ ssh -p 2284 huanghao@202.38.68.70 `
   'cd /data/huanghao/datasearch/data-search && git status --short --branch && git rev-parse HEAD'
 ```
 
-Expected: 没有已修改或已暂存代码；当前已知的未跟踪 `AGENTS.md` 保留不动。若出现其他改动，停止创建
-worktree，先判断是否会与本计划冲突。远端 HEAD 还必须能读取
+Expected: 没有已修改或已暂存代码；当前已知的未跟踪 `AGENTS.md` 和呼号设计文档保留不动。若出现其他
+改动，先判断是否会与本计划冲突。远端 HEAD 还必须能读取
 `docs/superpowers/plans/2026-07-22-full-refactor-master-plan.md` 和本文件；缺少任一文档说明尚未完成计划提交同步，
-此时不能创建 B。
+此时不能开始 B。
 
 - [ ] **Step 3：在远端运行 A 基线验证**
 
@@ -161,41 +161,44 @@ ssh -p 2284 huanghao@202.38.68.70 `
 Expected: TypeScript 测试、typecheck、build 和 Python 测试全部 exit code 0；记录实际 test 数量，不把本地
 结果作为替代证据。
 
-- [ ] **Step 4：创建 B 分支和远端 worktree**
+- [ ] **Step 4：确认只复用现有容器**
 
 Run:
 
 ```powershell
 ssh -p 2284 huanghao@202.38.68.70 `
-  'test ! -e /data/huanghao/datasearch/data-search-next && cd /data/huanghao/datasearch/data-search && git worktree add -b refactor/next-architecture /data/huanghao/datasearch/data-search-next HEAD && git worktree list'
+  'docker inspect -f "{{range .Mounts}}{{.Source}}:{{.Destination}};{{end}}" datasearch-dev && docker ps -a --format "{{.Names}}" --filter name=datasearch-next-dev && docker volume ls --format "{{.Name}}" --filter name=data-search-next-node_modules && cd /data/huanghao/datasearch/data-search && git worktree list'
 ```
 
-Expected: A 位于 `data-search [main]`，B 位于 `data-search-next [refactor/next-architecture]`，两者 HEAD
-相同。若分支已存在，先用 `git worktree list` 核对归属，不删除现有 worktree。
+Expected: `datasearch-dev` 的 `/app` 来源为 `/data/huanghao/datasearch/data-search`；没有
+`datasearch-next-dev`、`data-search-next-node_modules*` 或额外 worktree。B 后续直接写 `/app/next/`。
 
-- [ ] **Step 5：创建 B 的独立开发容器**
+- [ ] **Step 5：记录共用运行环境指纹**
 
-`datasearch-dev` 的 `/app` 固定挂载 A，不能用于 B。为 B 创建独立容器和依赖 volume：
+不重新安装依赖，只记录当前 A/B 共用环境和 lockfile：
 
 ```powershell
 ssh -p 2284 huanghao@202.38.68.70 `
-  'if docker container inspect datasearch-next-dev >/dev/null 2>&1; then docker inspect datasearch-next-dev | grep -Fq /data/huanghao/datasearch/data-search-next; else docker volume create data-search-next-node_modules >/dev/null && docker run -d --name datasearch-next-dev --restart unless-stopped -v /data/huanghao/datasearch/data-search-next:/app -v /data/huanghao/datasearch/models:/models -v data-search-next-node_modules:/app/node_modules -w /app datasearch-dev:latest tail -f /dev/null; fi && docker exec -w /app datasearch-next-dev npm ci'
+  'cd /data/huanghao/datasearch/data-search && sha256sum package-lock.json && docker exec -w /app datasearch-dev node --version && docker exec -w /app datasearch-dev npm --version && docker exec -w /app datasearch-dev python3 --version && docker exec -w /app datasearch-dev node -e "const Database=require(\"better-sqlite3\"); const db=new Database(\":memory:\"); db.prepare(\"select 1\").get(); db.close(); console.log(\"better-sqlite3 ok\")"'
 ```
 
-Expected: 容器保持运行；`docker inspect datasearch-next-dev` 显示 `/app` 来源为 `data-search-next`，
-node_modules volume 与 A 不同。若同名容器已存在，先检查 mount；mount 正确就复用，mount 错误则停止执行并
-报告，不能自动删除容器。
+Expected: 输出稳定的 lockfile SHA-256、Node/npm/Python 版本，原生 `better-sqlite3` smoke 成功。Task 0.6
+把这些值写入基线报告；本步骤不执行 `npm install` 或 `npm ci`。
 
-- [ ] **Step 6：验证 B 工作区没有凭证进入 Git**
+- [ ] **Step 6：固定 A/B 目录和数据库边界**
 
-Run:
+在主计划和 Phase 1 测试中固定以下规则：
 
-```powershell
-ssh -p 2284 huanghao@202.38.68.70 `
-  'cd /data/huanghao/datasearch/data-search-next && git status --short && git ls-files | grep -E "(^|/)(\.env|id_rsa|id_ed25519|others/\.ssh|ssh)$"; test $? -eq 1'
+```text
+A code: src/, test/, dist/
+B code: next/src/, next/test/, dist-next/
+A database: 当前 settings.DB_PATH
+B database: data/next/crawl.db
+Parity copies: data/parity/
 ```
 
-Expected: 凭证匹配为空，命令整体 exit code 0。
+Expected: B 不导入 `src/`，A 不导入 `next/`；A/B 不写同一数据库；`:next` scripts 不覆盖 A 的默认
+scripts。B 首版不引入新的不兼容原生依赖。
 
 ## 4. Task 0.2：建立功能矩阵和完整性门禁
 
@@ -750,13 +753,13 @@ npx tsc --noEmit
 
 Expected: PASS。
 
-- [ ] **Step 5：在远端 B worktree 生成正式 A 基线报告**
+- [ ] **Step 5：在现有远端容器生成正式 A 基线报告**
 
 先从 A 的 online backup 生成 manifest，再运行报告：
 
 ```powershell
 ssh -p 2284 huanghao@202.38.68.70 `
-  'cd /data/huanghao/datasearch/data-search-next && mkdir -p data/parity && npm run parity:backup -- --source /data/huanghao/datasearch/data-search/data/crawl.db --out data/parity/a-baseline.db && npm run parity:manifest -- --db data/parity/a-baseline.db --out data/parity/a-baseline.manifest.json && npm run parity:baseline -- --db-manifest data/parity/a-baseline.manifest.json'
+  'docker exec -w /app datasearch-dev sh -lc "mkdir -p data/parity && npm run parity:backup -- --source data/crawl.db --out data/parity/a-baseline.db && npm run parity:manifest -- --db data/parity/a-baseline.db --out data/parity/a-baseline.manifest.json && npm run parity:baseline -- --db-manifest data/parity/a-baseline.manifest.json"'
 ```
 
 Expected: exit code 0，报告 `passed: true`，报告 commit 与 `git rev-parse HEAD` 一致。源数据库的 mtime、
@@ -792,7 +795,7 @@ git commit -m "test: generate auditable legacy baseline report"
 - [ ] SQLite online backup 在 WAL 活动时一致，manifest 连续两次相同。
 - [ ] 远端 TypeScript 测试、typecheck、build、Python 测试和 parity tests 全部通过。
 - [ ] 基线报告绑定 A commit 和所有 contract/database hash。
-- [ ] A 与 B 工作区未互相导入、未写同一数据库、未提交真实数据或凭证。
+- [ ] A 与 B 目录未互相导入、未写同一数据库、未提交真实数据或凭证。
 
 通过本 checkpoint 后，更新主计划的阶段 0 为 `completed`，将阶段 1 标为 `in_progress`；不得提前迁移
 业务模块，也不得修改 main 的默认运行入口。
