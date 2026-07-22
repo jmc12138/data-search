@@ -128,8 +128,12 @@ const artifactObjectSchema = z
   })
   .strict();
 
-type DeepReadonly<T> = T extends (...args: never[]) => unknown
+type Primitive = null | undefined | string | number | boolean | bigint | symbol;
+
+type DeepReadonly<T> = T extends Primitive
   ? T
+  : T extends (...args: never[]) => unknown
+    ? T
   : T extends readonly (infer Item)[]
     ? readonly DeepReadonly<Item>[]
     : T extends object

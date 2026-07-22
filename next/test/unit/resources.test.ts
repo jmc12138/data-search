@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import type { JsonValue } from '../../src/domain/errors.js';
 import {
   RESOURCE_KINDS,
   artifactSchema,
@@ -14,6 +15,8 @@ const RESOURCE_ID = 'resource_01J00000000000000000000000';
 const ARTIFACT_ID = 'artifact_01J00000000000000000000000';
 const DOCUMENT_ID = 'document_01J00000000000000000000000';
 const COLLECTED_AT = '2026-07-23T01:02:03.000Z';
+
+function acceptsJsonValue(_value: JsonValue): void {}
 
 const commonResource = {
   schemaVersion: 1 as const,
@@ -75,6 +78,7 @@ describe('通用资源模型', () => {
     } as const;
     const artifact: Artifact = createArtifact(input);
     const parsedByPublicSchema = artifactSchema.parse(input);
+    acceptsJsonValue(artifact);
 
     expect(parsedByPublicSchema).toEqual(artifact);
     expect(Object.isFrozen(parsedByPublicSchema)).toBe(true);

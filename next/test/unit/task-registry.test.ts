@@ -25,8 +25,8 @@ const CONTEXT: TaskContext = {
 
 function defineTask<Payload, Result>(input: {
   kind: string;
-  payloadSchema: z.ZodType<Payload>;
-  resultSchema: z.ZodType<Result>;
+  payloadSchema: z.ZodType<Payload, z.ZodTypeDef, any>;
+  resultSchema: z.ZodType<Result, z.ZodTypeDef, any>;
   handle(payload: Payload): Promise<Result>;
 }): TaskDefinition<Payload, Result> {
   return {
@@ -153,7 +153,10 @@ describe('TaskRegistry', () => {
     const received: Array<{ value: number }> = [];
     const task = defineTask({
       kind: 'test.double',
-      payloadSchema: z.object({ value: z.coerce.number().int() }).strict(),
+      payloadSchema: z
+        .string()
+        .regex(/^\d+$/)
+        .transform((value) => ({ value: Number(value) })),
       resultSchema: z.object({ doubled: z.number().int() }).strict(),
       handle: async (payload) => {
         received.push(payload);
@@ -164,7 +167,7 @@ describe('TaskRegistry', () => {
     registry.registerModule(defineModule({ name: 'double', tasks: [task] }));
     registry.freeze();
 
-    const execution = await registry.execute('test.double', CONTEXT, { value: '4' });
+    const execution = await registry.execute('test.double', CONTEXT, '4');
 
     expect(received).toEqual([{ value: 4 }]);
     expect(execution).toEqual({
@@ -172,7 +175,7 @@ describe('TaskRegistry', () => {
       result: { doubled: 8 },
       next: [],
     });
-    await expect(registry.execute('test.double', CONTEXT, { value: 'not-number' })).rejects.toMatchObject(
+    await expect(registry.execute('test.double', CONTEXT, 'not-number')).rejects.toMatchObject(
       { code: 'TASK_PAYLOAD_INVALID', retryable: false },
     );
     expect(received).toHaveLength(1);

@@ -38,8 +38,8 @@ export interface NewWorkItem {
 export interface TaskDefinition<Payload, Result> {
   readonly kind: string;
   readonly payloadVersion: number;
-  readonly payloadSchema: z.ZodType<Payload>;
-  readonly resultSchema: z.ZodType<Result>;
+  readonly payloadSchema: z.ZodType<Payload, z.ZodTypeDef, any>;
+  readonly resultSchema: z.ZodType<Result, z.ZodTypeDef, any>;
   readonly resourceClass: ResourceClass;
   readonly retryPolicy: RetryPolicy;
   idempotencyKey(payload: Payload): string;
