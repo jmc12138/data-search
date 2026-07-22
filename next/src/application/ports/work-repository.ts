@@ -121,6 +121,7 @@ export interface WorkRepository {
   createRun(input: CreateRunInput): void;
   enqueueWork(input: EnqueueWorkInput): { readonly created: boolean; readonly work: WorkRecord };
   getWork(workId: WorkId): WorkRecord | null;
+  listReadyRetries(input: { readonly runId: RunId; readonly now: Instant }): readonly WorkRecord[];
   claimNext(input: ClaimNextInput): WorkRecord | null;
   renewLease(input: RenewLeaseInput): WorkRecord;
   retryWork(input: RetryWorkInput): WorkRecord;

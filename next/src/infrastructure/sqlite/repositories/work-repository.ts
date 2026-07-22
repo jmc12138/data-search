@@ -25,6 +25,7 @@ import {
   type AttemptId,
   type EventId,
   type Instant,
+  type RunId,
   type WorkId,
 } from '../../../domain/ids.js';
 import {
@@ -190,6 +191,24 @@ export class SqliteWorkRepository implements WorkRepository {
   getWork(id: WorkId): WorkRecord | null {
     const row = this.database.prepare<[string], WorkRow>('SELECT * FROM work_items WHERE work_id = ?').get(id);
     return row ? this.toRecord(row) : null;
+  }
+
+  listReadyRetries(input: { readonly runId: RunId; readonly now: Instant }): readonly WorkRecord[] {
+    return Object.freeze(
+      this.database
+        .prepare<[string, string], WorkRow>(
+          `SELECT w.*
+             FROM work_items w
+             JOIN pipeline_runs r ON r.run_id = w.run_id
+            WHERE w.run_id = ?
+              AND r.status = 'running'
+              AND w.status = 'retry_wait'
+              AND w.next_attempt_at <= ?
+            ORDER BY w.next_attempt_at, w.priority DESC, w.created_at, w.work_id`,
+        )
+        .all(input.runId, input.now)
+        .map((row) => this.toRecord(row)),
+    );
   }
 
   claimNext(input: ClaimNextInput): WorkRecord | null {

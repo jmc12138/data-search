@@ -205,6 +205,13 @@ export class TaskRegistry {
     return Object.freeze([...this.#tasks.keys()].sort());
   }
 
+  getTaskDefinition(kind: string): TaskDefinition<unknown, unknown> {
+    if (!this.#frozen) registryError('REGISTRY_NOT_FROZEN', 'registry 尚未冻结');
+    const registered = this.#tasks.get(kind);
+    if (!registered) registryError('TASK_NOT_REGISTERED', `未注册 task: ${kind}`);
+    return registered.definition;
+  }
+
   listMigrationVersions(): readonly number[] {
     return Object.freeze([...this.#migrations.keys()].sort((left, right) => left - right));
   }
