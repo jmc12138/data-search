@@ -26,6 +26,9 @@
     "parity:manifest": "tsx tools/parity/db-manifest.ts",
     "parity:baseline": "tsx tools/parity/baseline.ts",
     "test:parity": "vitest run test/parity-*.test.ts",
+    "test:next": "vitest run --config next/vitest.config.ts",
+    "typecheck:next": "tsc -p next/tsconfig.json --noEmit",
+    "build:next": "tsc -p next/tsconfig.json",
     "build": "tsc -p tsconfig.json && node -e \"require('fs').copyFileSync('src/storage/schema.sql','dist/storage/schema.sql')\"",
     "start": "node dist/cli.js",
     "test": "vitest run"
