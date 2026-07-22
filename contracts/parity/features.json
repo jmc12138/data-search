@@ -7,7 +7,7 @@
     "inputs": ["argv", "environment", "sqlite"],
     "outputs": ["stdout"],
     "sideEffects": ["network", "paid-api", "database-read"],
-    "evidence": ["cli.search.help", "cli.search.missing-query"]
+    "evidence": ["cli.search.help", "cli.search.command"]
   },
   {
     "id": "cli.crawl-urls",
@@ -17,7 +17,7 @@
     "inputs": ["argv", "environment", "url-file", "sqlite"],
     "outputs": ["stdout", "sqlite", "artifact-directory"],
     "sideEffects": ["network", "file-read", "file-write", "database-write"],
-    "evidence": ["cli.crawl-urls.help", "replay.crawl-urls.minimal"]
+    "evidence": ["cli.crawl-urls.help", "cli.crawl-urls.command"]
   },
   {
     "id": "cli.expand",
@@ -27,7 +27,7 @@
     "inputs": ["argv", "environment", "sqlite"],
     "outputs": ["stdout", "sqlite"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write"],
-    "evidence": ["cli.expand.help", "replay.expand.minimal"]
+    "evidence": ["cli.expand.help", "test/agent-expand.test.ts"]
   },
   {
     "id": "cli.focus-crawl",
@@ -47,7 +47,7 @@
     "inputs": ["argv", "environment", "seed-file", "sqlite"],
     "outputs": ["stdout", "sqlite", "artifact-directory"],
     "sideEffects": ["network", "paid-api", "file-read", "file-write", "database-write"],
-    "evidence": ["cli.pipeline.defaults", "replay.pipeline.minimal"]
+    "evidence": ["cli.pipeline.defaults", "cli.pipeline.invalid-crawl-pages"]
   },
   {
     "id": "cli.report",
@@ -117,7 +117,7 @@
     "inputs": ["argv", "sqlite"],
     "outputs": ["stdout", "report-file"],
     "sideEffects": ["database-read", "file-write"],
-    "evidence": ["cli.compare-labels.help", "test/compare-labels.test.ts"]
+    "evidence": ["cli.compare-labels.invalid-argument", "test/compare-labels.test.ts"]
   },
   {
     "id": "cli.dataset",
@@ -137,7 +137,7 @@
     "inputs": ["argv", "environment"],
     "outputs": ["stdout"],
     "sideEffects": ["network"],
-    "evidence": ["cli.probe.help", "replay.probe.minimal"]
+    "evidence": ["cli.probe.command", "cli.probe.missing-config"]
   },
   {
     "id": "ops.mig-check",
@@ -147,7 +147,7 @@
     "inputs": ["sqlite"],
     "outputs": ["stdout"],
     "sideEffects": ["database-read"],
-    "evidence": ["ops.mig-check.source"]
+    "evidence": ["src/mig-check.ts"]
   },
   {
     "id": "ops.backfill-domains",
@@ -157,7 +157,7 @@
     "inputs": ["sqlite"],
     "outputs": ["stdout", "sqlite"],
     "sideEffects": ["database-read", "database-write"],
-    "evidence": ["ops.backfill-domains.source"]
+    "evidence": ["src/backfill-domains.ts"]
   },
   {
     "id": "ops.canon-categories",
@@ -167,7 +167,7 @@
     "inputs": ["sqlite"],
     "outputs": ["stdout", "sqlite"],
     "sideEffects": ["database-read", "database-write"],
-    "evidence": ["ops.canon-categories.source"]
+    "evidence": ["src/canon-categories.ts"]
   },
   {
     "id": "ops.gen-seeds",
@@ -177,7 +177,7 @@
     "inputs": ["sqlite", "seed-file"],
     "outputs": ["seed-file", "stdout"],
     "sideEffects": ["database-read", "file-read", "file-write"],
-    "evidence": ["ops.gen-seeds.source"]
+    "evidence": ["src/gen-seeds.ts"]
   },
   {
     "id": "ops.domain-summaries",
@@ -187,7 +187,7 @@
     "inputs": ["argv", "environment", "sqlite"],
     "outputs": ["stdout", "sqlite"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write"],
-    "evidence": ["ops.domain-summaries.source", "replay.domain-summaries.minimal"]
+    "evidence": ["src/run-domain-summaries.ts", "src/domain-summaries.ts"]
   },
   {
     "id": "ops.finalize-tmp",
@@ -197,7 +197,7 @@
     "inputs": ["temporary-files", "sqlite"],
     "outputs": ["artifact-directory", "sqlite", "stdout"],
     "sideEffects": ["file-read", "file-write", "database-read", "database-write"],
-    "evidence": ["ops.finalize-tmp.source"]
+    "evidence": ["src/finalize-tmp.ts"]
   },
   {
     "id": "http.dashboard",
@@ -227,7 +227,7 @@
     "inputs": ["http-json", "sqlite"],
     "outputs": ["json-response", "sse-response"],
     "sideEffects": ["network", "paid-api", "database-read"],
-    "evidence": ["http.openai.chat.invalid-body", "replay.openai.chat.minimal"]
+    "evidence": ["http.openai.chat.invalid-json", "llm.success"]
   },
   {
     "id": "http.snapshot",
@@ -257,7 +257,7 @@
     "inputs": ["http-query", "sqlite"],
     "outputs": ["json-response"],
     "sideEffects": ["network", "paid-api", "database-read"],
-    "evidence": ["http.search.missing-query", "replay.search.minimal"]
+    "evidence": ["http.search.missing-query", "search.success"]
   },
   {
     "id": "http.search.stream",
@@ -267,7 +267,7 @@
     "inputs": ["http-query", "sqlite"],
     "outputs": ["sse-response"],
     "sideEffects": ["network", "paid-api", "database-read"],
-    "evidence": ["http.search.stream.missing-query", "replay.search.stream.minimal"]
+    "evidence": ["http.search.stream.missing-query", "search.success"]
   },
   {
     "id": "http.search.export",
@@ -277,7 +277,7 @@
     "inputs": ["http-query", "sqlite"],
     "outputs": ["json-response", "csv-response"],
     "sideEffects": ["database-read"],
-    "evidence": ["http.search.export.empty-db"]
+    "evidence": ["http.search.export.missing-query"]
   },
   {
     "id": "http.search.stats",
@@ -307,7 +307,7 @@
     "inputs": ["http-json", "authorization", "environment", "sqlite"],
     "outputs": ["json-response", "sqlite"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write", "process"],
-    "evidence": ["http.github.enrich.unauthorized", "replay.github.enrich.minimal"]
+    "evidence": ["http.github.enrich.unauthorized", "github.success"]
   },
   {
     "id": "http.github.read",
@@ -387,7 +387,7 @@
     "inputs": ["http-query", "http-json", "authorization", "environment", "sqlite"],
     "outputs": ["json-response", "sqlite"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write", "process"],
-    "evidence": ["http.protocol-summary.unauthorized", "http.protocol-summary.read.empty-db"]
+    "evidence": ["http.protocol-summary.unauthorized", "http.protocol.status.empty-db", "http.protocol.list.empty-db"]
   },
   {
     "id": "http.aggregator-summary",
@@ -397,7 +397,7 @@
     "inputs": ["http-query", "http-json", "authorization", "environment", "sqlite"],
     "outputs": ["json-response", "sqlite"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write", "process"],
-    "evidence": ["http.aggregator-summary.unauthorized", "http.aggregator-summary.read.empty-db"]
+    "evidence": ["http.aggregator-summary.unauthorized", "http.aggregator.status.empty-db"]
   },
   {
     "id": "task.crawl",
@@ -407,7 +407,7 @@
     "inputs": ["seed-url", "crawl-options", "sqlite"],
     "outputs": ["page", "discovered-url", "artifact"],
     "sideEffects": ["network", "file-write", "database-read", "database-write"],
-    "evidence": ["test/crawl-focused.test.ts", "replay.task.crawl.minimal"]
+    "evidence": ["test/crawl-focused.test.ts", "http.success"]
   },
   {
     "id": "task.classify",
@@ -467,7 +467,7 @@
     "inputs": ["software-entity", "environment", "sqlite"],
     "outputs": ["github-summary", "usage-events"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write"],
-    "evidence": ["test/github-enrich.test.ts", "replay.task.github-enrich.minimal"]
+    "evidence": ["test/github-enrich.test.ts", "github.success"]
   },
   {
     "id": "task.protocol-summarize",
@@ -477,7 +477,7 @@
     "inputs": ["protocol-entity", "environment", "sqlite"],
     "outputs": ["protocol-summary", "usage-events"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write"],
-    "evidence": ["replay.task.protocol-summarize.minimal"]
+    "evidence": ["src/protocol/summary.ts", "llm.success"]
   },
   {
     "id": "task.aggregator-summarize",
@@ -487,7 +487,7 @@
     "inputs": ["aggregator-resource", "environment", "sqlite"],
     "outputs": ["aggregator-summary", "usage-events"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write"],
-    "evidence": ["replay.task.aggregator-summarize.minimal"]
+    "evidence": ["src/aggregator/summary.ts", "llm.success"]
   },
   {
     "id": "task.domain-summarize",
@@ -497,7 +497,7 @@
     "inputs": ["entity-domain-pair", "environment", "sqlite"],
     "outputs": ["domain-summary", "usage-events"],
     "sideEffects": ["network", "paid-api", "database-read", "database-write"],
-    "evidence": ["replay.task.domain-summarize.minimal"]
+    "evidence": ["src/domain-summaries.ts", "llm.success"]
   },
   {
     "id": "task.index-rebuild",
@@ -527,7 +527,7 @@
     "inputs": ["argv", "training-records", "model"],
     "outputs": ["model-run", "metrics"],
     "sideEffects": ["file-read", "file-write", "process"],
-    "evidence": ["training/test_training.py", "training.train.smoke"]
+    "evidence": ["training/test_training.py", "training/train.py"]
   },
   {
     "id": "training.evaluate",
@@ -537,7 +537,7 @@
     "inputs": ["model-run", "evaluation-records"],
     "outputs": ["metrics", "stdout"],
     "sideEffects": ["file-read", "process"],
-    "evidence": ["training/test_training.py", "training.evaluate.smoke"]
+    "evidence": ["training/test_training.py", "training/evaluate_run.py"]
   },
   {
     "id": "training.predict",
@@ -547,7 +547,7 @@
     "inputs": ["model-run", "text-or-sqlite"],
     "outputs": ["predictions", "sqlite"],
     "sideEffects": ["file-read", "database-read", "database-write", "process"],
-    "evidence": ["training/test_training.py", "training.predict.smoke"]
+    "evidence": ["training/test_training.py", "training/predict.py"]
   },
   {
     "id": "training.serve",
@@ -557,7 +557,7 @@
     "inputs": ["model-run", "http-json"],
     "outputs": ["http-server", "predictions"],
     "sideEffects": ["network", "file-read", "process"],
-    "evidence": ["training.serve.contract"]
+    "evidence": ["training/serve.py", "training/test_training.py"]
   },
   {
     "id": "training.smoke-data",
@@ -567,6 +567,6 @@
     "inputs": ["argv"],
     "outputs": ["synthetic-dataset", "label-schema"],
     "sideEffects": ["file-write"],
-    "evidence": ["training/test_training.py", "training.smoke-data.contract"]
+    "evidence": ["training/test_training.py", "training/smoke_data.py"]
   }
 ]
