@@ -586,7 +586,7 @@ browser 不会关闭。
 
 ## 8. 阶段 4：迁移现有业务模块
 
-**状态：** in_progress（2026-07-23）。Checkpoint 3 已通过，Task 4.1 和 Task 4.2 已完成，继续实现浏览器与文档处理模块。
+**状态：** in_progress（2026-07-23）。Checkpoint 3 已通过，Task 4.1 至 Task 4.3 已完成，继续实现 HTML/PDF 文档处理模块。
 
 ### Task 4.1：种子、搜索结果和外链 SourceAdapter
 
@@ -613,6 +613,10 @@ Retry-After、可注入 dispatcher，以及取消感知的 hash artifact 原子�
 **依赖：** Task 4.1。
 
 ### Task 4.3：Playwright FetchAdapter
+
+**状态：** completed（2026-07-23）。远端 27 个 B 测试文件、93 个测试、`typecheck:next` 和 `build:next` 全部通过；
+真实 Chromium smoke 已验证 JavaScript 渲染 DOM 和受限截图。browser pool 对 context 并发与队列设硬上限，timeout、abort、
+关闭期间启动竞态和截图失败路径均保证单次释放，静态抓取仅按显式策略降级。
 
 **文件：** `next/src/modules/web/browser-fetch.ts`、`next/src/infrastructure/web/browser-pool.ts`、对应 tests。
 
@@ -787,7 +791,7 @@ Retry-After、可注入 dispatcher，以及取消感知的 hash artifact 原子�
 | 1 B 骨架 | completed | 22 项 B 测试、typecheck/build、boundary、domain schema、extension contract |
 | 2 数据层 | completed | 49 项 B 测试、A 379 项测试、WAL 迁移、只读源、确定性 A/B 数据对照 |
 | 3 Runtime | completed | Checkpoint 3 通过；78 项 B 测试、typecheck/build，recovery/budget/replay 证据 |
-| 4 模块迁移 | in_progress | SourceAdapter、HTTP fetch 和 artifact store 已完成，继续浏览器、解析、抽取和发现模块 |
+| 4 模块迁移 | in_progress | SourceAdapter、静态/浏览器 fetch 和 artifact store 已完成，继续解析、抽取和发现模块 |
 | 5 外部接口 | pending | CLI/HTTP/Dashboard/training contracts |
 | 6 A/B 验证 | pending | parity、performance、rollback reports |
 | 7 切换删除 | pending | 用户批准、tag、backup、全量验证 |
