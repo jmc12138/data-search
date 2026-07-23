@@ -586,7 +586,7 @@ browser 不会关闭。
 
 ## 8. 阶段 4：迁移现有业务模块
 
-**状态：** in_progress（2026-07-23）。Checkpoint 3 已通过，Task 4.1 至 Task 4.3 已完成，继续实现 HTML/PDF 文档处理模块。
+**状态：** in_progress（2026-07-23）。Checkpoint 3 已通过，Task 4.1 至 Task 4.4 已完成，继续实现分类模块。
 
 ### Task 4.1：种子、搜索结果和外链 SourceAdapter
 
@@ -625,6 +625,10 @@ Retry-After、可注入 dispatcher，以及取消感知的 hash artifact 原子�
 **依赖：** Task 4.2。
 
 ### Task 4.4：HTML 与 PDF DocumentParser
+
+**状态：** completed（2026-07-23）。远端 28 个 B 测试文件、96 个测试、`typecheck:next` 和 `build:next` 全部通过，
+A 的 9 个 HTML 提取特征测试保持通过。parser 先校验 Artifact 长度与 SHA-256；HTML 保留标题优先级、Readability/短页兜底、
+链接规范化和 charset；PDF fixture 验证文本与页数，并限制输入、页数和输出文本。parser version 参与稳定 Document ID，升级后可重建并存。
 
 **文件：** `next/src/modules/web/html-parser.ts`、`next/src/modules/pdf/pdf-parser.ts`、对应 tests。
 
@@ -791,7 +795,7 @@ Retry-After、可注入 dispatcher，以及取消感知的 hash artifact 原子�
 | 1 B 骨架 | completed | 22 项 B 测试、typecheck/build、boundary、domain schema、extension contract |
 | 2 数据层 | completed | 49 项 B 测试、A 379 项测试、WAL 迁移、只读源、确定性 A/B 数据对照 |
 | 3 Runtime | completed | Checkpoint 3 通过；78 项 B 测试、typecheck/build，recovery/budget/replay 证据 |
-| 4 模块迁移 | in_progress | SourceAdapter、静态/浏览器 fetch 和 artifact store 已完成，继续解析、抽取和发现模块 |
+| 4 模块迁移 | in_progress | SourceAdapter、静态/浏览器 fetch、artifact store、HTML/PDF parser 已完成，继续分类、抽取和发现模块 |
 | 5 外部接口 | pending | CLI/HTTP/Dashboard/training contracts |
 | 6 A/B 验证 | pending | parity、performance、rollback reports |
 | 7 切换删除 | pending | 用户批准、tag、backup、全量验证 |
