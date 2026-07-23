@@ -586,7 +586,7 @@ browser 不会关闭。
 
 ## 8. 阶段 4：迁移现有业务模块
 
-**状态：** in_progress（2026-07-23）。Checkpoint 3 已通过，开始 Task 4.1。
+**状态：** in_progress（2026-07-23）。Checkpoint 3 已通过，Task 4.1 和 Task 4.2 已完成，继续实现浏览器与文档处理模块。
 
 ### Task 4.1：种子、搜索结果和外链 SourceAdapter
 
@@ -602,7 +602,9 @@ provenance。
 
 ### Task 4.2：静态 HTTP FetchAdapter 和 artifact store
 
-**状态：** in_progress（2026-07-23）。开始实现受限静态 HTTP 抓取和内容 artifact 持久化。
+**状态：** completed（2026-07-23）。远端验证通过：redirect、整体 timeout（含流式 body）、byte cap、charset、HTTP 错误的
+Retry-After、可注入 dispatcher，以及取消感知的 hash artifact 原子写入均有测试覆盖；B 的 23 个测试文件、85 个测试、
+`typecheck:next` 和 `build:next` 全部通过。
 
 **文件：** `next/src/modules/web/http-fetch.ts`、`next/src/infrastructure/files/artifact-store.ts`、对应 tests。
 
@@ -785,7 +787,7 @@ provenance。
 | 1 B 骨架 | completed | 22 项 B 测试、typecheck/build、boundary、domain schema、extension contract |
 | 2 数据层 | completed | 49 项 B 测试、A 379 项测试、WAL 迁移、只读源、确定性 A/B 数据对照 |
 | 3 Runtime | completed | Checkpoint 3 通过；78 项 B 测试、typecheck/build，recovery/budget/replay 证据 |
-| 4 模块迁移 | in_progress | 开始 SourceAdapter、HTTP fetch 和 artifact store |
+| 4 模块迁移 | in_progress | SourceAdapter、HTTP fetch 和 artifact store 已完成，继续浏览器、解析、抽取和发现模块 |
 | 5 外部接口 | pending | CLI/HTTP/Dashboard/training contracts |
 | 6 A/B 验证 | pending | parity、performance、rollback reports |
 | 7 切换删除 | pending | 用户批准、tag、backup、全量验证 |
