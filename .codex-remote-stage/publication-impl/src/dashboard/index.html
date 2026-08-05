@@ -1,0 +1,139 @@
+<header>
+  <div style="display:flex;align-items:center;gap:14px;min-width:0">
+    <h1><span class="dot">◆</span> data-search · SDR 资产发现看板</h1>
+    <span class="pill" id="cost" title="token 费用 = llm_spend 累计(flash/pro 按量计价)；Serper 次数 = 已记账的搜索 API 请求数"></span>
+    <span class="pill" id="publication" title="主库发布状态与未发布事件积压"></span>
+  </div>
+  <div class="meta">
+    <span class="pill"><span class="live"></span> 实时 <b id="interval">5s</b></span>
+    <span id="db" class="muted"></span>
+    <span id="ts" class="muted"></span>
+  </div>
+</header>
+<div class="topnav" id="topnav">
+  <div class="nav-btn active" data-page="dashboard">看板</div>
+  <div class="nav-btn" data-page="chat">问答</div>
+</div>
+<main>
+<section class="page active" id="page-dashboard">
+  <div class="section-title">总览</div>
+  <div class="grid kpis" id="kpis"></div>
+
+  <div class="tabs" id="tabs">
+    <div class="tab active" data-view="software">软件/代码 <b id="tab-sw">0</b></div>
+    <div class="tab" data-view="protocol">协议 <b id="tab-pr">0</b></div>
+    <div class="tab" data-view="hardware">硬件/设备 <b id="tab-hw">0</b></div>
+    <div class="tab" data-view="asset">资产（可达实例）<b id="tab-as">0</b></div>
+    <div class="tab" data-view="aggregator">聚合站 <b id="tab-ag">0</b></div>
+    <div class="tab" data-view="domain">领域分布 <b id="tab-dm">0</b></div>
+    <div class="tab" data-view="pipeline">运行概览</div>
+  </div>
+
+  <!-- 软件 -->
+  <div class="view active" id="view-software">
+    <div class="cols">
+      <div class="card"><div class="section-title" style="margin:0 0 10px">按类别</div><div class="bars" id="swByCat"></div></div>
+      <div class="card"><div class="section-title" style="margin:0 0 10px">元数据覆盖</div><div class="bars" id="swMeta"></div></div>
+    </div>
+    <p class="note">单击软件行展开 <b>GitHub / flash 摘要</b>，双击弹出详情卡片。摘要在<b>爬取时自动生成</b>（有仓库拉 README，无仓库用已抓页面正文让 flash 生成，来源标 pages）。</p>
+    <div class="toolbar"><input id="q-sw" placeholder="搜索软件名 / vendor（全库）…"><button class="pg-btn" onclick="pageSearch('sw')">搜索</button>
+      <select class="sel" id="dom-sw" onchange="pageDomain('sw',this.value)"><option value="all">全部领域</option></select>
+      <select class="sel" id="port-sw" onchange="pagePort('sw',this.value)"><option value="all">全部网口</option><option value="1">有网口</option><option value="0">无网口</option></select>
+      <span class="pager"><button class="pg-btn" id="pg-sw-prev" onclick="pageMove('sw',-1)">‹ 上一页</button><span id="pg-sw"></span><button class="pg-btn" id="pg-sw-next" onclick="pageMove('sw',1)">下一页 ›</button></span>
+      <a class="dl" href="/api/export?type=software">⬇ 下载 CSV（全部软件）</a></div>
+    <div class="tbl-wrap"><table id="sw"><thead><tr>
+      <th>软件</th><th>类别</th><th>网口</th><th>vendor/org</th><th>语言</th><th>仓库</th><th>主页</th><th>提及</th><th>实例</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <!-- 协议 -->
+  <div class="view" id="view-protocol">
+    <div class="card"><div class="section-title" style="margin:0 0 10px">按类别</div><div class="bars" id="prByCat"></div></div>
+    <p class="note">单击协议行展开 <b>flash 摘要</b>（用途/频段/常配套软件），双击弹出详情卡片。摘要在<b>爬取时自动生成</b>。</p>
+    <div class="toolbar"><input id="q-pr" placeholder="搜索协议名（全库）…"><button class="pg-btn" onclick="pageSearch('pr')">搜索</button>
+      <select class="sel" id="dom-pr" onchange="pageDomain('pr',this.value)"><option value="all">全部领域</option></select>
+      <span class="pager"><button class="pg-btn" id="pg-pr-prev" onclick="pageMove('pr',-1)">‹ 上一页</button><span id="pg-pr"></span><button class="pg-btn" id="pg-pr-next" onclick="pageMove('pr',1)">下一页 ›</button></span>
+      <a class="dl" href="/api/export?type=protocol">⬇ 下载 CSV（全部协议）</a></div>
+    <div class="tbl-wrap"><table id="pr"><thead><tr>
+      <th>协议</th><th>类别</th><th>提及</th><th>摘要</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <!-- 硬件/设备 -->
+  <div class="view" id="view-hardware">
+    <div class="card"><div class="section-title" style="margin:0 0 10px">按类别</div><div class="bars" id="hwByCat"></div></div>
+    <p class="note">硬件/设备已升为一等实体（水听器 / 声学 modem / 声呐 / VLF 接收机 / SDR 硬件 等），随爬取自动抽取归类。单击设备行展开 <b>领域感知摘要</b>（该设备在所选领域中的应用），双击弹出详情卡片。</p>
+    <div class="toolbar"><input id="q-hw" placeholder="搜索设备名 / vendor（全库）…"><button class="pg-btn" onclick="pageSearch('hw')">搜索</button>
+      <select class="sel" id="dom-hw" onchange="pageDomain('hw',this.value)"><option value="all">全部领域</option></select>
+      <span class="pager"><button class="pg-btn" id="pg-hw-prev" onclick="pageMove('hw',-1)">‹ 上一页</button><span id="pg-hw"></span><button class="pg-btn" id="pg-hw-next" onclick="pageMove('hw',1)">下一页 ›</button></span>
+      <a class="dl" href="/api/export?type=hardware">⬇ 下载 CSV（全部硬件）</a></div>
+    <div class="tbl-wrap"><table id="hw"><thead><tr>
+      <th>设备</th><th>类别</th><th>vendor/org</th><th>主页</th><th>提及</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <!-- 资产 -->
+  <div class="view" id="view-asset">
+    <p class="note">资产 = 抽取到的"可达服务端点（归属某软件）"。<b>在线状态为模型抽取值，非主动探活结果</b>，不代表当前真实可达；后续可加 probe 校验。</p>
+    <div class="cols">
+      <div class="card"><div class="section-title" style="margin:0 0 10px">按所属软件</div><div class="bars" id="asBySw"></div></div>
+      <div class="card"><div class="section-title" style="margin:0 0 10px">端点信息完整度</div><div class="bars" id="asInfo"></div></div>
+    </div>
+    <div class="toolbar"><input id="q-as" placeholder="过滤软件 / host / ip / 地点…"><button class="pg-btn" onclick="pageSearch('as')">搜索</button><a class="dl" href="/api/export?type=asset">⬇ 下载 CSV（全部资产）</a></div>
+    <div class="tbl-wrap"><table id="as"><thead><tr>
+      <th>所属软件</th><th>端点</th><th>host</th><th>端口</th><th>IP</th><th>版本</th><th>运营/呼号</th><th>地点</th><th>访问</th><th>抽取状态</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <!-- 聚合站 -->
+  <div class="view" id="view-aggregator">
+    <p class="note">聚合站 = 列出大量实例的目录/地图/接收机列表/论坛，可回灌 frontier 发现更多实例。</p>
+    <div class="card"><div class="section-title" style="margin:0 0 10px">按类型</div><div class="bars" id="agByType"></div></div>
+    <div class="toolbar"><input id="q-ag" placeholder="过滤域名…"><button class="pg-btn" onclick="pageSearch('ag')">搜索</button><a class="dl" href="/api/export?type=aggregator">⬇ 下载 CSV（全部聚合站）</a></div>
+    <p class="note">单击聚合站行展开 <b>flash 摘要</b>（做什么/聚合哪些软件/覆盖范围），双击弹出详情卡片。摘要在<b>爬取时自动生成</b>。</p>
+    <div class="tbl-wrap"><table id="ag"><thead><tr>
+      <th>域名</th><th>类型</th><th>列出数</th><th>聚合软件</th><th>URL</th><th>更新</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <!-- 领域分布 -->
+  <div class="view" id="view-domain">
+    <p class="note">领域是可扩展维度：新主题只需新增领域/分类/批次即可入库并在此按域分组，无需改核心流程。下表为各领域下已归类的软件/协议/硬件实体数。</p>
+    <div class="tbl-wrap"><table id="dm"><thead><tr>
+      <th>领域</th><th>slug</th><th>父领域</th><th>软件</th><th>协议</th><th>硬件</th><th>合计</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <!-- 流水线 -->
+  <div class="view" id="view-pipeline">
+    <div class="section-title" style="margin-top:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span>本轮产出报告</span>
+      <select class="sel" id="rep-run" onchange="loadReport()" style="font-size:12px"></select>
+      <label class="muted" style="font-size:11px;font-weight:400;cursor:pointer"><input type="checkbox" id="rep-live" onchange="loadReport()"> 忽略快照按时间窗现算</label>
+      <a class="dl" id="rep-dl" href="/api/run-report.md">⬇ 下载 Markdown 文档</a>
+    </div>
+    <p class="note">每次 pipeline 跑完自动生成一份产出报告：抓了多少页、抽了多少、<b>各领域各长了多少实体</b>、抽取内容集中在哪个领域（判断主题有没有跑偏）、花了多少钱。跑完同时落盘为 markdown（DB 同级 <code>reports/</code> 目录）。</p>
+    <div id="report">加载中…</div>
+    <div class="section-title">本次抓取实时</div>
+    <div class="runbar" id="runbar">加载中…</div>
+    <div class="charts" id="charts"></div>
+    <div class="cols" style="margin-top:14px">
+      <div class="card"><div class="section-title" style="margin:0 0 10px">Frontier 来源</div><div class="bars" id="bySource"></div></div>
+      <div class="card"><div class="section-title" style="margin:0 0 10px">抽取页面分类 (page_class)</div><div class="bars" id="byClass"></div></div>
+    </div>
+    <div class="section-title">抓取运行历史</div>
+    <div class="tbl-wrap"><table id="runs"><thead><tr>
+      <th>开始</th><th>任务</th><th>抓取</th><th>OK</th><th>Keep</th><th>Harvest</th><th>资产</th><th>发现</th><th>入队</th><th>拦截</th><th>耗时</th>
+    </tr></thead><tbody></tbody></table></div>
+  </div>
+</section>
+
+<!-- ===== 问答页：内嵌 Open WebUI（多轮对话/会话历史/记忆），后端为本服务的 /v1/chat/completions RAG 端点 ===== -->
+<section class="page" id="page-chat">
+  <iframe id="chat-frame" data-chat-port="8890" style="width:100%;height:calc(100vh - 118px);border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>
+</section>
+
+</main>
+<div class="modal" id="modal" onclick="if(event.target===this)closeCard()">
+  <div class="modal-card"><button class="modal-x" onclick="closeCard()">×</button><div id="modal-body"></div></div>
+</div>

@@ -1,0 +1,78 @@
+name: data-search-next-dashboard
+
+services:
+  datasearch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: datasearch-dev:latest
+    container_name: datasearch-dev
+    working_dir: /app
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      - ONNXRUNTIME_NODE_INSTALL=skip
+      - EMBEDDING_MODEL_PATH=/models/bge-m3
+      - QWEN_CLASSIFIER_URL=http://qwen4b-triton:8000/v2/models/qwen4b_classifier/infer
+      # config.ts 必填项（无默认值），未注入 env 文件时用官方地址兜底
+      - DEEPSEEK_BASE_URL=${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      - ZHIPU_BASE_URL=${ZHIPU_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
+      # 显式 ${VAR} 插值：docker compose 会自动读取同目录 .env 填充这些值
+      # （裸键形式只从宿主 shell 透传，不会读 .env，故改成插值形式）
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - ZHIPU_API_KEY=${ZHIPU_API_KEY:-}
+      - SERPER_API_KEY=${SERPER_API_KEY:-}
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
+      - DATASEARCH_ADMIN_TOKEN=${DATASEARCH_ADMIN_TOKEN:-}
+      - DATASEARCH_FLASH_BASE_URL=${DATASEARCH_FLASH_BASE_URL:-${DEEPSEEK_BASE_URL:-}}
+      - DATASEARCH_FLASH_MODEL=${DATASEARCH_FLASH_MODEL:-deepseek-v4-flash}
+      - DATASEARCH_FLASH_API_KEY=${DATASEARCH_FLASH_API_KEY:-${DEEPSEEK_API_KEY:-}}
+      - DATASEARCH_FLASH_TIMEOUT_MS=${DATASEARCH_FLASH_TIMEOUT_MS:-300000}
+      - DATASEARCH_FLASH_INPUT_USD_PER_MILLION=${DATASEARCH_FLASH_INPUT_USD_PER_MILLION:-0.14}
+      - DATASEARCH_FLASH_OUTPUT_USD_PER_MILLION=${DATASEARCH_FLASH_OUTPUT_USD_PER_MILLION:-0.28}
+    volumes:
+      - /archive/datasearch2/datasearch:/app
+      - /archive/datasearch2/data:/shared-data
+      - /data/datasearch-models:/models:ro
+      - node_modules:/app/node_modules
+      - claude_config:/root/.claude
+      # qrz-enrich 输入/输出：默认相对路径 ../qrz_links.csv 从 /app 解析到 /qrz_links.csv
+      - /archive/datasearch2/qrz_links.csv:/qrz_links.csv:ro
+      - /archive/datasearch2/qrz-runs:/qrz-runs
+    shm_size: 4gb
+    tmpfs:
+      - /sys/devices/system/cpu/cpufreq:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["node", "--import", "tsx", "src/server.ts", "--db", "/shared-data/budget20.db", "--host", "0.0.0.0", "--port", "8888"]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:8888/api/snapshot?recent=1')
+          .then((response) => { if (!response.ok) process.exit(1); })
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    ports:
+      - "8888:8888"
+    networks:
+      - default
+      - classifier
+
+networks:
+  classifier:
+    name: ${QWEN_TRITON_NETWORK:-data-search-docker_default}
+    external: true
+
+volumes:
+  node_modules:
+    name: data-search-next_node_modules
+    external: true
+  claude_config:
+    name: data-search-docker_claude_config
+    external: true

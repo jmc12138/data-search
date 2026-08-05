@@ -1,0 +1,62 @@
+{
+  "name": "data-search",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "网页资产与发现跳板抓取、双模型分类和训练数据构建",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "probe": "tsx src/probe.ts",
+    "dev": "tsx src/cli.ts",
+    "crawl": "tsx src/cli.ts crawl-urls",
+    "focus-crawl": "tsx src/crawl-focused.ts",
+    "pipeline": "tsx src/pipeline.ts",
+    "publisher": "tsx src/publisher.ts",
+    "summaries": "tsx src/scripts/run-entity-summaries.ts",
+    "report": "tsx src/report.ts",
+    "extract": "tsx src/extract.ts",
+    "search-expand": "tsx src/search-expand.ts",
+    "qrz-enrich": "tsx src/qrz-enrich.ts",
+    "keyword-curate": "tsx src/discovery/keyword-curate.ts",
+    "keyword-review": "tsx src/discovery/keyword-review.ts",
+    "score-candidates": "tsx src/score-candidates.ts",
+    "dashboard": "tsx src/server.ts",
+    "classify": "tsx src/classify.ts",
+    "compare-labels": "tsx src/compare-labels.ts",
+    "db:rebuild-derived": "tsx src/scripts/db-rebuild-derived.ts",
+    "dataset": "tsx src/build-dataset.ts",
+    "build": "tsc -p tsconfig.json && node -e \"const f=require('fs');[['src/storage/schema.sql','dist/storage/schema.sql'],['src/dashboard/styles.css','dist/dashboard/styles.css'],['src/dashboard/index.html','dist/dashboard/index.html'],['src/dashboard/client.js','dist/dashboard/client.js']].forEach(([s,d])=>f.copyFileSync(s,d))\"",
+    "start": "node dist/cli.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.204",
+    "@huggingface/transformers": "^4.2.0",
+    "@mozilla/readability": "^0.6.0",
+    "better-sqlite3": "^12.11.1",
+    "cheerio": "^1.2.0",
+    "cli-table3": "^0.6.5",
+    "commander": "^15.0.0",
+    "dotenv": "^16.4.5",
+    "jsonrepair": "^3.15.0",
+    "linkedom": "^0.18.12",
+    "p-limit": "^7.3.0",
+    "p-retry": "^8.0.0",
+    "picocolors": "^1.1.1",
+    "playwright": "^1.61.1",
+    "robots-parser": "^3.0.1",
+    "socks": "^2.8.9",
+    "undici": "^6.19.8",
+    "unpdf": "^1.6.2",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
